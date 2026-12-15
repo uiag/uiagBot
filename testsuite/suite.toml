@@ -298,3 +298,24 @@ perft_command = "perft"
 bench_command = "bench"
 options = { Hash = 64, Threads = 1, EvalMode = "hce" }
 note    = "unrated: frozen snapshot of the candidate"
+
+# Reference and candidate slots for the December 2026 work.  `ce-ref` is a
+# frozen build of the sources as of commit 8718d90 (uiagBot 1.3, the build
+# every December result is measured against); `ce-test` is a candidate under
+# test.  Both play `blend`, which is what the bot and the CCRL build use.
+# tools/pairs.py takes engine paths directly and does not need these.
+[[opponent]]
+name    = "ce-ref"
+command = "engine/ce_ref.exe"
+perft_command = "perft"
+bench_command = "bench"
+options = { Hash = 64, Threads = 1, EvalMode = "blend" }
+note    = "unrated: frozen build of 8718d90"
+
+[[opponent]]
+name    = "ce-test"
+command = "engine/ce_test.exe"
+perft_command = "perft"
+bench_command = "bench"
+options = { Hash = 64, Threads = 1, EvalMode = "blend" }
+note    = "unrated: candidate build under test"

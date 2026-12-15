@@ -214,6 +214,8 @@ U64  pos_attackers_to(const Position *pos, int sq, U64 occ);
 int  pos_legal(const Position *pos, Move m);
 int  pos_pseudo_legal(const Position *pos, Move m);
 int  pos_gives_check(const Position *pos, Move m);
+void pos_check_squares(const Position *pos, U64 *csq);    /* [PIECE_TYPE_NB] */
+int  pos_gives_check_cs(const Position *pos, Move m, const U64 *csq);
 int  pos_see_ge(const Position *pos, Move m, int threshold);
 int  pos_is_draw(const Position *pos);
 /* Is there a move available here that walks into a position already seen?
@@ -257,6 +259,7 @@ int  eval_position(Position *pos);       /* from the side-to-move's point of vie
  * Pass the search window; pass the full window to forbid the shortcut. */
 int  eval_position_window(Position *pos, int alpha, int beta);
 int  eval_hce(const Position *pos);
+void eval_prefetch(const Position *pos);
 int  eval_hce_window(const Position *pos, int alpha, int beta);
 int  eval_material_simple(const Position *pos, int c);
 extern const int PieceValueMg[PIECE_TYPE_NB];
@@ -308,6 +311,11 @@ typedef struct {
     int   ply;
     int   inCheck;
     int   ttPv;
+    int   ttHit;
+    int   reduction;     /* LMR reduction applied to the move searched from here */
+    U64   threats;       /* squares the side not to move attacks (MainHistThreat) */
+    U64   byLesser[PIECE_TYPE_NB];  /* the same, by cheaper attackers (ThreatOrder) */
+    int   threatsValid;  /* computed on first use, see need_threats() */
     int   cutoffCnt;
     int   doubleExt;
     Move  excluded;
@@ -349,7 +357,9 @@ typedef struct Thread {
 
     SearchStack stack[MAX_PLY + 12];
 
-    int16_t  mainHist[COLOR_NB][64][64];
+    /* [colour][from attacked][to attacked][from][to]; the two threat
+     * indices stay 0 unless MainHistThreat is on */
+    int16_t  mainHist[COLOR_NB][2][2][64][64];
     int16_t  captHist[PIECE_NB][64][PIECE_TYPE_NB];
     int16_t  contHist[PIECE_NB][64][PIECE_NB * 64];
     Move     counterMove[PIECE_NB][64];

@@ -16,11 +16,11 @@ python ccrl/build.py --help   # (read the docstring: --no-verify, --keep-src, --
 Output:
 
 ```
-ccrl/dist/uiagBot-1.3/uiagBot-1.3-avx2.exe      <- the file to submit
-ccrl/dist/uiagBot-1.3/uiagBot-1.3-popcnt.exe    <- pre-AVX2 fallback
-ccrl/dist/uiagBot-1.3/readme.txt
-ccrl/dist/uiagBot-1.3/LICENSE
-ccrl/dist/uiagBot-1.3.zip                       
+ccrl/dist/uiagBot-1.4/uiagBot-1.4-avx2.exe      <- the file to submit
+ccrl/dist/uiagBot-1.4/uiagBot-1.4-popcnt.exe    <- pre-AVX2 fallback
+ccrl/dist/uiagBot-1.4/readme.txt
+ccrl/dist/uiagBot-1.4/LICENSE
+ccrl/dist/uiagBot-1.4.zip                       
 ```
 
 ## What CCRL requires, and where each requirement is met
@@ -60,7 +60,7 @@ stale against the engine it is packaging.
 
 | what | why |
 | --- | --- |
-| `id name` is `uiagBot 1.3`, not `ce 1.1` | CCRL lists an engine under the name it reports |
+| `id name` is `uiagBot 1.4`, not `ce 1.1` | CCRL lists an engine under the name it reports |
 | `id author` | likewise |
 | the network is linked into the `.exe` (`src/net_embed.S`) and loaded from memory | `engine/main.c` reads `net3.bin` out of the *current working directory*, which in a tournament is whatever the GUI set. One file, no configuration, no way for a tester to end up running the engine without its network |
 | `Hash` defaults to 256 MB, not 64 | CCRL asks for it |

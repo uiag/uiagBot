@@ -217,15 +217,17 @@ typedef struct {
 static __thread Accum AccStack[ACC_SLOTS];
 
 /*
- * One feature, one pass.
+ * One feature, one pass.  These are the NnueFused = 0 path, and the fallback
+ * for a width that is not a whole number of tiles; acc_update below is what
+ * normally runs.
  *
- * Fusing several features into a single traversal was tried and is slower:
- * -4% in `nnue` and -2.7% in `blend`.  It saves read-modify-write traffic on
- * the accumulator, which is 2 KB and stays in L1, and pays for it by touching
- * every weight row in a strided interleave instead of streaming each one --
- * and the rows are 2 KB apart in a 6 MB table, so they are what the memory
- * system is actually working on.  Reading fewer rows is what pays here; the
- * refresh cache does that, and this does not.
+ * A first attempt at fusing several features into a single traversal was
+ * slower: -4% in `nnue` and -2.7% in `blend`.  It interleaved the weight rows
+ * element by element, touching every row in a strided pattern instead of
+ * streaming each one, and the rows are 2 KB apart in a 6 MB table, so they are
+ * what the memory system is actually working on.  The register-tiled form in
+ * acc_update keeps every row a run of 512 contiguous bytes, and that one is 4%
+ * *faster* in both modes.
  */
 static void acc_add(int16_t *a, const int16_t *w) {
     int n = NetL1;
@@ -251,6 +253,60 @@ static void acc_sub(int16_t *a, const int16_t *w) {
 #else
     for (int i = 0; i < n; i++) a[i] = (int16_t)(a[i] - w[i]);
 #endif
+}
+
+/*
+ * Several features in one pass, held in registers.
+ *
+ * The one-feature-per-pass loops above read and write the whole accumulator
+ * once per feature, and an incremental update is a copy plus two to four such
+ * passes.  Here the accumulator is taken a tile at a time -- sixteen ymm
+ * registers, 256 neurons -- every feature row is applied to the tile while it
+ * sits in registers, and the tile is written once.  Each weight row is still
+ * read front to back in 512-byte runs, so the streams the prefetcher sees are
+ * the same ones; what goes is the accumulator traffic.  (An earlier fused
+ * version interleaved the rows element by element and was slower; this is the
+ * register-tiled form instead.)
+ *
+ * `dst2`, when not NULL, receives a second copy of the result: a refresh
+ * writes the cache entry and the accumulator in the same pass.
+ */
+#define ACC_TILE 256
+static void acc_update(int16_t *dst, int16_t *dst2, const int16_t *src,
+                       const int16_t *const *sub, int nSub,
+                       const int16_t *const *add, int nAdd) {
+    int n = NetL1;
+#if defined(__AVX2__)
+    if ((n % ACC_TILE) == 0) {
+        for (int base = 0; base < n; base += ACC_TILE) {
+            __m256i r[ACC_TILE / 16];
+            for (int k = 0; k < ACC_TILE / 16; k++)
+                r[k] = _mm256_load_si256((const __m256i *)(src + base + 16 * k));
+            for (int j = 0; j < nSub; j++) {
+                const int16_t *w = sub[j] + base;
+                for (int k = 0; k < ACC_TILE / 16; k++)
+                    r[k] = _mm256_sub_epi16(r[k],
+                               _mm256_load_si256((const __m256i *)(w + 16 * k)));
+            }
+            for (int j = 0; j < nAdd; j++) {
+                const int16_t *w = add[j] + base;
+                for (int k = 0; k < ACC_TILE / 16; k++)
+                    r[k] = _mm256_add_epi16(r[k],
+                               _mm256_load_si256((const __m256i *)(w + 16 * k)));
+            }
+            for (int k = 0; k < ACC_TILE / 16; k++)
+                _mm256_store_si256((__m256i *)(dst + base + 16 * k), r[k]);
+            if (dst2)
+                for (int k = 0; k < ACC_TILE / 16; k++)
+                    _mm256_store_si256((__m256i *)(dst2 + base + 16 * k), r[k]);
+        }
+        return;
+    }
+#endif
+    if (dst != src) memcpy(dst, src, (size_t)n * sizeof(int16_t));
+    for (int j = 0; j < nSub; j++) acc_sub(dst, sub[j]);
+    for (int j = 0; j < nAdd; j++) acc_add(dst, add[j]);
+    if (dst2) memcpy(dst2, dst, (size_t)n * sizeof(int16_t));
 }
 
 /*
@@ -297,18 +353,34 @@ static void acc_build_side(const Position *pos, Accum *acc, int c, KingView kv) 
         e->gen = NetGen;
     }
 
-    for (int col = WHITE; col <= BLACK; col++)
-        for (int pt = PAWN; pt <= KING; pt++) {
-            U64 cur = pieces_cp(pos, col, pt);
-            U64 old = e->bb[col][pt];
-            if (cur == old) continue;
-            U64 rem = old & ~cur, add = cur & ~old;
-            while (rem) acc_sub(e->v, FtWeight[feat(c, kv, col, pt, pop_lsb(&rem))]);
-            while (add) acc_add(e->v, FtWeight[feat(c, kv, col, pt, pop_lsb(&add))]);
-            e->bb[col][pt] = cur;
-        }
-
-    memcpy(acc->v[c], e->v, (size_t)NetL1 * sizeof(int16_t));
+    if (NnueFused) {
+        /* At most 32 pieces leave and 32 arrive, whatever the entry held. */
+        const int16_t *subs[32], *adds[32];
+        int nSub = 0, nAdd = 0;
+        for (int col = WHITE; col <= BLACK; col++)
+            for (int pt = PAWN; pt <= KING; pt++) {
+                U64 cur = pieces_cp(pos, col, pt);
+                U64 old = e->bb[col][pt];
+                if (cur == old) continue;
+                U64 rem = old & ~cur, add = cur & ~old;
+                while (rem) subs[nSub++] = FtWeight[feat(c, kv, col, pt, pop_lsb(&rem))];
+                while (add) adds[nAdd++] = FtWeight[feat(c, kv, col, pt, pop_lsb(&add))];
+                e->bb[col][pt] = cur;
+            }
+        acc_update(e->v, acc->v[c], e->v, subs, nSub, adds, nAdd);
+    } else {
+        for (int col = WHITE; col <= BLACK; col++)
+            for (int pt = PAWN; pt <= KING; pt++) {
+                U64 cur = pieces_cp(pos, col, pt);
+                U64 old = e->bb[col][pt];
+                if (cur == old) continue;
+                U64 rem = old & ~cur, add = cur & ~old;
+                while (rem) acc_sub(e->v, FtWeight[feat(c, kv, col, pt, pop_lsb(&rem))]);
+                while (add) acc_add(e->v, FtWeight[feat(c, kv, col, pt, pop_lsb(&add))]);
+                e->bb[col][pt] = cur;
+            }
+        memcpy(acc->v[c], e->v, (size_t)NetL1 * sizeof(int16_t));
+    }
     acc->kv[c] = kv;
 
 #ifdef CE_NNUE_VERIFY
@@ -451,6 +523,16 @@ static void board_undo(uint8_t *bd, int mover, Move m, int captured) {
  */
 static void acc_apply_side(const Accum *src, Accum *dst, int c,
                            const Delta *d, KingView kv) {
+    if (NnueFused) {
+        const int16_t *subs[3], *adds[2];
+        for (int i = 0; i < d->nSub; i++)
+            subs[i] = FtWeight[feat(c, kv, d->sub[i][0], d->sub[i][1], d->subSq[i])];
+        for (int i = 0; i < d->nAdd; i++)
+            adds[i] = FtWeight[feat(c, kv, d->add[i][0], d->add[i][1], d->addSq[i])];
+        acc_update(dst->v[c], NULL, src->v[c], subs, d->nSub, adds, d->nAdd);
+        dst->kv[c] = kv;
+        return;
+    }
     if (dst != src)
         memcpy(dst->v[c], src->v[c], (size_t)NetL1 * sizeof(int16_t));
     for (int i = 0; i < d->nSub; i++)

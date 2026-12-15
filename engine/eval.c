@@ -170,6 +170,17 @@ static int PsqEg[PIECE_NB][64];
 /* MatMul[phase][pieceType]: per-mille multiplier on the tabulated value */
 static int MatMul[2][PIECE_TYPE_NB];
 
+/*
+ * What one piece on one square adds to the material half of the evaluation,
+ * sign included: its value under the multipliers above plus its square
+ * bonus.  Rebuilt whenever a multiplier changes, so the evaluation itself is
+ * one lookup per piece rather than the arithmetic below per piece -- and it
+ * walks the occupied squares instead of all sixty-four, which was 6% of the
+ * whole engine's time in `blend`, most of it on the empty-square branch.
+ */
+static int MatPsqMg[PIECE_NB][64];
+static int MatPsqEg[PIECE_NB][64];
+
 static void refresh_material_multipliers(void) {
     MatMul[0][PAWN]   = MatPawnMg;   MatMul[1][PAWN]   = MatPawnEg;
     MatMul[0][KNIGHT] = MatKnightMg; MatMul[1][KNIGHT] = MatKnightEg;
@@ -177,6 +188,17 @@ static void refresh_material_multipliers(void) {
     MatMul[0][ROOK]   = MatRookMg;   MatMul[1][ROOK]   = MatRookEg;
     MatMul[0][QUEEN]  = MatQueenMg;  MatMul[1][QUEEN]  = MatQueenEg;
     MatMul[0][KING]   = 1000;        MatMul[1][KING]   = 1000;
+
+    for (int pc = W_PAWN; pc <= B_KING; pc++) {
+        int sign = piece_color(pc) == WHITE ? 1 : -1;
+        int pt = piece_type(pc);
+        for (int sq = 0; sq < 64; sq++) {
+            MatPsqMg[pc][sq] = sign * (PieceValueMg[pt] * MatMul[0][pt] / 1000
+                                       + PsqMg[pc][sq] - PieceValueMg[pt]);
+            MatPsqEg[pc][sq] = sign * (PieceValueEg[pt] * MatMul[1][pt] / 1000
+                                       + PsqEg[pc][sq] - PieceValueEg[pt]);
+        }
+    }
 }
 
 void eval_tune_changed(void) { refresh_material_multipliers(); }
@@ -252,6 +274,13 @@ typedef struct {
 } PawnEntry;
 
 static __thread PawnEntry PawnTT[PAWN_TT_SIZE];
+
+/* Start fetching the pawn entry the evaluation of `pos` will want.  The
+ * table is a megabyte per thread, so a cold entry is an L2 miss at least. */
+void eval_prefetch(const Position *pos) {
+    if (g_evalMode != EVAL_NNUE)
+        __builtin_prefetch(&PawnTT[pos->pawnKey & (PAWN_TT_SIZE - 1)]);
+}
 
 /* ---------------- forward spans ---------------- */
 
@@ -1317,20 +1346,19 @@ int eval_hce_window(const Position *pos, int alpha, int beta) {
     int phase = 0;
     static const int PhaseWeight[6] = { 0, 1, 1, 2, 4, 0 };
 
-    for (int sq = 0; sq < 64; sq++) {
+    /* The piece value and its square bonus are priced separately so the
+     * tuner can move what a piece is worth without disturbing where it wants
+     * to stand; MatPsq* holds the two already combined. */
+    for (U64 b = pos->occ; b; ) {
+        int sq = pop_lsb(&b);
         int pc = pos->board[sq];
-        if (pc == NO_PIECE) continue;
-        int sign = piece_color(pc) == WHITE ? 1 : -1;
-        int pt = piece_type(pc);
-        /* The piece value and its square bonus are priced separately so the
-         * tuner can move what a piece is worth without disturbing where it
-         * wants to stand. */
-        matMg += sign * (PieceValueMg[pt] * MatMul[0][pt] / 1000
-                         + PsqMg[pc][sq] - PieceValueMg[pt]);
-        matEg += sign * (PieceValueEg[pt] * MatMul[1][pt] / 1000
-                         + PsqEg[pc][sq] - PieceValueEg[pt]);
-        phase += PhaseWeight[pt];
+        matMg += MatPsqMg[pc][sq];
+        matEg += MatPsqEg[pc][sq];
     }
+    phase = PhaseWeight[KNIGHT] * popcount(pos->byType[KNIGHT])
+          + PhaseWeight[BISHOP] * popcount(pos->byType[BISHOP])
+          + PhaseWeight[ROOK]   * popcount(pos->byType[ROOK])
+          + PhaseWeight[QUEEN]  * popcount(pos->byType[QUEEN]);
     if (phase > 24) phase = 24;
 
     /* imbalance is a statement about material, so it is not rescaled */
@@ -1404,22 +1432,64 @@ int eval_hce_window(const Position *pos, int alpha, int beta) {
      */
     {
         int wk = lsb(pieces_cp(pos, WHITE, KING)), bk = lsb(pieces_cp(pos, BLACK, KING));
-        int outflanking = (file_of(wk) - file_of(bk)) + (rank_of(wk) - rank_of(bk));
-        if (outflanking < 0) outflanking = -outflanking;
+        int outflanking, almostUnwinnable;
         int pawnCount = popcount(pos->byType[PAWN]);
         int passedCount = popcount(ei.pe->passed[WHITE] | ei.pe->passed[BLACK]);
         int bothFlanks = (pos->byType[PAWN] & QueenSideBB) && (pos->byType[PAWN] & KingSideBB);
         int infiltration = rank_of(wk) > 3 || rank_of(bk) < 4;
-        /* no passers, no space to outflank and everything on one wing: there
-         * is nothing here for either side to play for */
-        int almostUnwinnable = !passedCount && outflanking == 0 && !bothFlanks;
+        int unwinnableWeight = 100;
+        if (InitOutflankFix == 2) {
+            /*
+             * The old form below, averaged over the two colour orientations.
+             * A colour flip negates the file difference and keeps the rank
+             * difference, so the old measure is |fd + rd| one way round and
+             * |fd - rd| the other; one of those is |fd| + |rd|, the other
+             * ||fd| - |rd||, and their mean is max(|fd|, |rd|) -- the king
+             * distance.  Likewise its "no space to outflank" fired on
+             * fd == -rd one way round and fd == rd the other, so on average
+             * at half weight whenever |fd| == |rd|.  The parameters were
+             * tuned against the old form; this keeps what they saw on
+             * average and drops only the asymmetry.
+             */
+            int fd = file_of(wk) - file_of(bk), rd = rank_of(wk) - rank_of(bk);
+            if (fd < 0) fd = -fd;
+            if (rd < 0) rd = -rd;
+            outflanking = fd > rd ? fd : rd;
+            almostUnwinnable = !passedCount && fd == rd && !bothFlanks;
+            unwinnableWeight = 50;
+        } else if (InitOutflankFix) {
+            /*
+             * Stockfish 11's measure: how much further apart the kings are
+             * across the board than along it.  Negative when they face each
+             * other down a file, which is the king that cannot be got round.
+             *
+             * The form below this one added the signed file and rank
+             * differences before taking the absolute value, which is not a
+             * function of the position alone: the same position with the
+             * colours swapped gave a different number -- kings on c2 and e4
+             * read 4, the mirror image of that 0 -- so a quarter of all
+             * positions evaluated differently from their own mirror images,
+             * by up to a third of a pawn.
+             */
+            int fd = file_of(wk) - file_of(bk), rd = rank_of(wk) - rank_of(bk);
+            outflanking = (fd < 0 ? -fd : fd) - (rd < 0 ? -rd : rd);
+            /* no passers, kings facing each other and everything on one wing:
+             * there is nothing here for either side to play for */
+            almostUnwinnable = !passedCount && outflanking < 0 && !bothFlanks;
+        } else {
+            outflanking = (file_of(wk) - file_of(bk)) + (rank_of(wk) - rank_of(bk));
+            if (outflanking < 0) outflanking = -outflanking;
+            /* no passers, no space to outflank and everything on one wing:
+             * there is nothing here for either side to play for */
+            almostUnwinnable = !passedCount && outflanking == 0 && !bothFlanks;
+        }
 
         int complexity = InitPawnWeight * pawnCount
                        + InitPassedWeight * passedCount
                        + InitOutflank * outflanking
                        + InitInfiltration * infiltration
                        + InitBothFlanks * bothFlanks
-                       - 100 * almostUnwinnable
+                       - unwinnableWeight * almostUnwinnable
                        - InitConst;
         complexity = complexity * 100 / InitiativeDiv;
         if (complexity > InitiativeCap) complexity = InitiativeCap;

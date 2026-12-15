@@ -35,6 +35,7 @@ project uses.
 | `tools/make_suites.py` | regenerates `suites/` using a referee engine |
 | `tools/make_openings.py` | generates a large balanced opening book |
 | `tools/duel.py` | plays two builds against each other across processes |
+| `tools/pairs.py` | game pairs, scored pentanomially, with an SPRT that stops as soon as it decides |
 | `tools/make_evalset.py` | generates and labels positions for the evaluation tuner |
 | `tools/tune_eval.py` | fits the evaluation's parameters to that set |
 | `tools/spsa.py` | tunes search parameters by playing games |
@@ -49,6 +50,25 @@ project uses.
 | `results/` | JSON results, `history.jsonl`, and the games as PGN |
 
 ## Comparing two builds quickly
+
+**`tools/pairs.py`** is what the December 2026 results in `engine/README.md`
+were measured with. It plays game *pairs* -- one opening, each engine White
+once -- in worker processes that keep both engines alive, scores each pair as
+one of five outcomes, and stops as soon as the SPRT decides, reporting as the
+pairs finish rather than when a worker's slice does:
+
+```
+python testsuite/tools/pairs.py --e1 "engine/ce_cand.exe|EvalMode=blend,ThreatOrder=100" \
+    --e2 "engine/ce_cand.exe|EvalMode=blend" --tc nodes=25000 --pairs 1500 -j 7
+python testsuite/tools/pairs.py --e1 "engine/ce_new.exe|EvalMode=blend" \
+    --e2 "engine/ce_old.exe|EvalMode=blend" --tc 10+0.1 --pairs 600 -j 5 --elo1 10
+```
+
+Engines are given as paths with `|Option=value,...`, so it needs no entry in
+`suite.toml`. About 80 games a minute at 25k nodes with seven workers; on a
+clock it reports each engine's time forfeits. The rest of this section
+describes `tools/duel.py`, which remains the tool for `suite.toml` names and
+for `--control`.
 
 `run.py match -c N` runs its games as threads in one interpreter. The per-move
 protocol work is Python, so the global interpreter lock holds the whole thing

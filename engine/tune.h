@@ -48,6 +48,11 @@
     TUNE(LmrCaptHistDiv,    6000,     0, 32000)                               \
     TUNE(LmrCutoffCnt,         3,     1,    16)                               \
     TUNE(LmrDeeperMargin,     70,    10,   300)  /* re-search one ply deeper */\
+    /* re-search one ply shallower when the reduced score was barely above    \
+     * the node's best so far; 0 disables it.  Pooled over two opening       \
+     * samples, +4.3 +/- 6.4 over 5300 games: likely a small gain, not shown \
+     * to be one, and the first switch here to turn on if that changes. */   \
+    TUNE(LmrShallower,         0,     0,     1)                               \
     TUNE(QuietBonusMargin,    60,    10,   300)  /* extra history on a rout */ \
     /* Reduction relief for checks.  These were two separate lines that were  \
      * the same condition: `givesCheck` and, after the move had been made,    \
@@ -62,6 +67,33 @@
      * hand reductions back, and the search does not want them twice. */      \
     TUNE(LmrGivesCheck,        2,     0,     3)                               \
     TUNE(LmrInCheck,           0,     0,     3)                               \
+    /* How a fail-low credits the opponent's previous quiet move.  0 is the   \
+     * old update, which penalised it in the wrong frame; 1 rewards it in its \
+     * own continuation histories; 2 also in its butterfly table, scaled by   \
+     * depth, node type and how late that move came in its own list; 3 does  \
+     * nothing; 4 is the old penalty aimed at the move's own frame.           \
+     * 1 is what Stockfish does and it scored -18.7 +/- 16.7 over 800 games: \
+     * the parent has already rewarded the move that failed high there, and  \
+     * the old penalty damps that reward rather than doubling it. */          \
+    TUNE(PriorFailLow,         0,     0,     4)                               \
+    /* Credit or blame the opponent's quiet move by what it did to the static \
+     * evaluation: bonus = clamp(-k * (eval before + eval after), -2000,      \
+     * 1600) + EvalDiffOffset in their butterfly table.  k here; 0 disables   \
+     * it.  k = 18, offset 700: -14.9 +/- 10.6 over 1706 games (SPRT H0).     \
+     * Each side's evaluation carries its tempo, so a neutral move sums to    \
+     * about 58, not 0, and the offset decides whether it is rewarded. */     \
+    TUNE(EvalDiffHist,         0,     0,    60)                               \
+    TUNE(EvalDiffOffset,     700, -2000,  3000)                               \
+    /* Penalise the opponent's early quiet move when it is refuted at once:   \
+     * by a table cutoff, or by a best move found here.  0 disables it.       \
+     * +4.7 +/- 11.4 over 1486 games: nothing. */                             \
+    TUNE(EarlyRefute,          0,     0,     1)                               \
+    /* Hindsight depth adjustment after a reduced move, from the static       \
+     * evaluations either side of it.  0 disables it; the margin is the       \
+     * evaluation sum above which a reduced line loses one more ply.          \
+     * +2.7 +/- 11.5 over 1524 games, with a tree 27% smaller to depth. */    \
+    TUNE(Hindsight,            0,     0,     1)                               \
+    TUNE(HindsightMargin,     95,     0,   400)                               \
     /* ---------------- shallow pruning ---------------- */                    \
     TUNE(RfpMargin,           85,    20,   200)                               \
     TUNE(RfpMaxDepth,          9,     3,    16)                               \
@@ -77,6 +109,11 @@
     TUNE(SeePruneNoisy,       95,    20,   300)                               \
     TUNE(QsFutilityMargin,   180,    40,   500)                               \
     TUNE(QsSeeMargin,         75,     0,   300)                               \
+    /* Quiet evasions in quiescence after a non-losing reply has been found:  \
+     * skipped when their continuation history is below QsEvasionHist or      \
+     * they lose material.  0 disables it.  -3.3 +/- 9.4 over 2400 games. */  \
+    TUNE(QsEvasionPrune,       0,     0,     1)                               \
+    TUNE(QsEvasionHist,        0, -16000, 16000)                              \
     /* Futility pruning of captures.  Quiet moves have had this for a while;  \
      * a capture that cannot raise alpha even once the piece is in the bag is \
      * the same bet.  0 disables it, which is the default until measured. */  \
@@ -98,6 +135,10 @@
     TUNE(ProbcutImproving,    55,     0,   200)                               \
     TUNE(ProbcutMinDepth,      5,     3,    10)                               \
     TUNE(ProbcutReduction,     4,     2,     8)                               \
+    /* Stockfish's "small ProbCut": a table lower bound from depth - 4 that   \
+     * clears beta by this much returns at once.  0 disables it.  At 220,     \
+     * Stockfish's 413 in these units: -5.8 +/- 8.2 over 3000 games. */       \
+    TUNE(SmallProbcut,         0,     0,   800)                               \
     /* internal iterative reduction: the depth at which a missing TT move     \
      * starts to cost a ply, separately for PV and cut nodes */               \
     TUNE(IirPvDepth,           3,     2,    10)                               \
@@ -123,11 +164,40 @@
      * keeps the same clamp and divides by 16.  1 is what this engine has     \
      * always done; the divisor exists to find out whether that was right. */ \
     TUNE(CaptHistDiv,          1,     1,    32)                               \
+    /* Ordering bonus for a capture that gives direct check (Stockfish 17     \
+     * adds 1024).  0 disables it.  1024: +1.0 +/- 9.4 over 2400 games. */    \
+    TUNE(CaptCheckBonus,       0,     0,  8000)                               \
     /* Pawn-structure history: a quiet-move table keyed on the pawn hash,     \
      * which generalises "this move is good in this kind of position" across  \
      * transpositions the from/to and continuation tables cannot see.  Its    \
      * share of the quiet score, over 128.  0 disables it. */                 \
     TUNE(PawnHistWeight,       0,     0,   256)                               \
+    /* Quiet ordering by threats from cheaper pieces: a bonus for moving a    \
+     * piece out of such an attack, a penalty for moving one into it.         \
+     * Percent of the base weights in score_quiet; 0 disables it.             \
+     * +12.9 +/- 9.1 Elo over 2542 games at 25k nodes, at no cost in speed;  \
+     * the tree to a fixed depth is 5% smaller. */                            \
+    TUNE(ThreatOrder,        100,     0,   300)                               \
+    /* Ordering bonus for a quiet move that gives direct check and does not   \
+     * simply lose the piece.  0 disables it.  At 6500 (Stockfish's 16384     \
+     * in these units): +5.1 on a 2400-game screen, +0.7 +/- 7.5 pooled with  \
+     * a second sample. */                                                    \
+    TUNE(QuietCheckBonus,      0,     0, 30000)                               \
+    /* Index the butterfly history by whether the move's from and to squares \
+     * are attacked by the opponent.  0 keeps the single table.               \
+     * +23.5 +/- 11.7 Elo over 1526 games at 25k nodes on top of ThreatOrder  \
+     * (SPRT H1).  Not free: a node that reaches its quiet moves builds the   \
+     * attack map, and the table is four times the size. */                  \
+    TUNE(MainHistThreat,       1,     0,     1)                               \
+    /* The butterfly table's share of the quiet-move score, in 64ths; the    \
+     * continuation histories carry 2, 1 and 1/2 of their own.  Doubling it  \
+     * once the table was threat-indexed (Stockfish weights its own 2:1)     \
+     * scored -12.2 +/- 9.8 over 2164 games (SPRT H0). */                     \
+    TUNE(MainHistOrder,       64,     0,   256)                               \
+    /* Separate continuation tables by in-check and capture, as Stockfish    \
+     * keeps them, were measured at +1.9 +/- 11.8 over 1448 games and then   \
+     * removed rather than left reachable: they quadruple the continuation   \
+     * table to 5.3 MB a thread, which no switch that is off should cost. */ \
     /* ---------------- aspiration / time ---------------- */                  \
     TUNE(AspInitDelta,        10,     4,    40)                               \
     TUNE(AspScoreDiv,      16384,  2048, 65535)                               \
@@ -197,6 +267,11 @@
     TUNE(MoveOverhead,        25,     0,  1000)                               \
     /* a switch, so the feature can be measured by turning it off */           \
     TUNE(UseCuckoo,            1,     0,     1)                               \
+    /* Pull fail-high scores towards beta: (score * depth + beta) / (depth+1) \
+     * in the main search, the midpoint in quiescence.  0 disables each.      \
+     * Both together: +1.2 +/- 9.0 over 2400 games. */                        \
+    TUNE(FailHighAvg,          0,     0,     1)                               \
+    TUNE(QsFailHighAvg,        0,     0,     1)                               \
     /* Quiet checks in quiescence.  Implemented, measured, and off: it costs  \
      * 8% more nodes to reach the same depth, drops the mate suite from 20/21  \
      * to 19/21, and scored 48.75% over 600 games at 150 ms a move, -8.7 Elo.  \
@@ -228,6 +303,15 @@
     TUNE(InitPawnWeight,      15,     0,    30)                               \
     TUNE(InitPassedWeight,     18,     0,    30)                               \
     TUNE(InitOutflank,         7,     0,    40)                               \
+    /* 1: Stockfish 11's outflanking, |file distance| - |rank distance|.     \
+     *    -15.6 +/- 10.9 over 1692 games (SPRT H0): every initiative weight  \
+     *    was fitted to the old form.                                        \
+     * 2: the old form averaged over both colour orientations (the king      \
+     *    distance), which is symmetric and what the tuner saw on average.   \
+     *    +3.4 +/- 6.1 over 3000 games.                                       \
+     * 0: the old form, which is not colour-symmetric: 1035 of 4000 positions \
+     *    evaluated differently from their own mirror images.  See eval.c. */\
+    TUNE(InitOutflankFix,      2,     0,     2)                               \
     TUNE(InitBothFlanks,      34,     0,    60)                               \
     TUNE(InitInfiltration,     18,     0,    40)                               \
     TUNE(InitConst,           29,     0,   160)                               \
@@ -334,6 +418,16 @@
      * cached rebuild costs -- so the arithmetic says 2 is break-even and 3    \
      * is already a loss.  Measured, and it is: see the README. */            \
     TUNE(NnueWalkBack,         1,     1,     8)                               \
+    /* Apply all of a move's (or a refresh's) feature rows to the accumulator \
+     * in one register-tiled pass instead of one pass per row.  Changes no    \
+     * value, only the speed; 0 is the old per-row path. */                   \
+    TUNE(NnueFused,            1,     0,     1)                               \
+    /* Start the transposition table fetch inside pos_do_move, before the     \
+     * check and pin computation, instead of after the move is made; and      \
+     * prefetch the correction-history entries the child will read.  Speed   \
+     * only, neither changes a value.  0 is the old behaviour for each. */    \
+    TUNE(TtPrefetchEarly,      1,     0,     1)                               \
+    TUNE(CorrPrefetch,         1,     0,     1)                               \
     /* The fifty-move damping the hand-crafted evaluation applies inside      \
      * taper() never reached the network, so in `nnue` the score did not      \
      * move as the halfmove clock ran out and in `blend` only the hand-       \

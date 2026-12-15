@@ -300,6 +300,30 @@ int pos_pseudo_legal(const Position *pos, Move m) {
     return 1;
 }
 
+/*
+ * The squares from which each piece type would check the enemy king.  They
+ * depend only on the position, so a node that tests many moves for check
+ * computes them once instead of doing a slider lookup per move.
+ */
+void pos_check_squares(const Position *pos, U64 *csq) {
+    int them = !pos->side;
+    int ksq = lsb(pieces_cp(pos, them, KING));
+    csq[PAWN]   = PawnAttacksBB[them][ksq];
+    csq[KNIGHT] = KnightAttacksBB[ksq];
+    csq[BISHOP] = bishop_attacks(ksq, pos->occ);
+    csq[ROOK]   = rook_attacks(ksq, pos->occ);
+    csq[QUEEN]  = csq[BISHOP] | csq[ROOK];
+    csq[KING]   = 0;
+}
+
+static int gives_check_rest(const Position *pos, Move m, int ksq);
+
+int pos_gives_check_cs(const Position *pos, Move m, const U64 *csq) {
+    int to = move_to(m);
+    if (csq[piece_type(pos->board[move_from(m)])] & bb_of(to)) return 1;
+    return gives_check_rest(pos, m, lsb(pieces_cp(pos, !pos->side, KING)));
+}
+
 int pos_gives_check(const Position *pos, Move m) {
     int us = pos->side, them = !us;
     int from = move_from(m), to = move_to(m);
@@ -313,6 +337,15 @@ int pos_gives_check(const Position *pos, Move m) {
     else if (pt == KING) checkSq = 0;
     else                 checkSq = attacks_bb(pt, ksq, occ);
     if (checkSq & bb_of(to)) return 1;
+    return gives_check_rest(pos, m, ksq);
+}
+
+/* Everything but the direct check: discovered checks, and the move types that
+ * put a different piece on the board than the one that left `from`. */
+static int gives_check_rest(const Position *pos, Move m, int ksq) {
+    int us = pos->side, them = !us;
+    int from = move_from(m), to = move_to(m);
+    U64 occ = pos->occ;
 
     /* discovered check */
     if ((pos->blockersForKing[them] & bb_of(from)) && !aligned(from, to, ksq))
@@ -419,6 +452,11 @@ void pos_do_move(Position *pos, Move m) {
     st->halfmove = pos->halfmove;
     st->pliesFromNull = pos->pliesFromNull;
     st->captured = captured;
+
+    /* The key is final here, and the child's first act will be to probe the
+     * table with it.  Starting the fetch now overlaps it with the check and
+     * pin computation below instead of leaving the child to wait for it. */
+    if (TtPrefetchEarly) tt_prefetch(pos->key);
 
     pos_update_state(pos);
 }

@@ -582,6 +582,10 @@ CE_EXPORT void ce_bench(int depth) {
     g_showInfo = 0;
     long long totalNodes = 0;
     int64_t t0 = now_ms();
+#ifdef _WIN32
+    ULONG64 benchCycles0 = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &benchCycles0);
+#endif
     int n = (int)(sizeof(BenchFens) / sizeof(BenchFens[0]));
 
     for (int i = 0; i < n; i++) {
@@ -598,6 +602,16 @@ CE_EXPORT void ce_bench(int depth) {
     if (dt < 1) dt = 1;
     printf("\n===========================\n");
     printf("Total time (ms) : %lld\n", (long long)dt);
+#ifdef _WIN32
+    {
+        /* CPU cycles spent by this thread, which a busy machine inflates far
+         * less than wall time does: the bench searches on the calling thread. */
+        ULONG64 cyc = 0;
+        QueryThreadCycleTime(GetCurrentThread(), &cyc);
+        printf("Thread Mcycles  : %llu\n",
+               (unsigned long long)((cyc - benchCycles0) / 1000000ULL));
+    }
+#endif
     printf("Nodes searched  : %lld\n", totalNodes);
     printf("Nodes/second    : %lld\n", totalNodes * 1000 / dt);
     fflush(stdout);

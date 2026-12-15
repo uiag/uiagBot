@@ -41,7 +41,7 @@ import zipfile
 # What the engine calls itself over UCI.  CCRL lists an engine under the
 # `id name` it reports, so this is the name that ends up on the rating list.
 ENGINE_NAME = "uiagBot"
-ENGINE_VERSION = "1.3"
+ENGINE_VERSION = "1.4"
 
 # `id author`.  SET YOUR FULL NAME HERE before submitting -- CCRL's submission
 # notes ask for "your name and nationality", and the name on the list is taken

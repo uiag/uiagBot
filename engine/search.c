@@ -230,6 +230,60 @@ static inline int score_from_tt(int v, int ply) {
 #define CORR_GRAIN    256
 #define CORR_MAX      8192
 
+/*
+ * The butterfly table, indexed also by whether the move's two squares are
+ * attacked by the opponent.  The same from/to pair means something different
+ * when the piece is fleeing an attack, or walking into one, from what it means
+ * on a quiet board.  With MainHistThreat off both indices are 0 and the table
+ * is the old one.
+ */
+#define MAIN_HIST(th, ss, c, m)                                         \
+    ((th)->mainHist[c][(int)(((ss)->threats >> move_from(m)) & 1)]     \
+                      [(int)(((ss)->threats >> move_to(m)) & 1)]       \
+                      [move_from(m)][move_to(m)])
+
+/*
+ * What the side not to move attacks, built up by the value of the attacker:
+ * byLesser[pt] is every square attacked by a piece worth less than pt (pawns
+ * for a minor, pawns and minors for a rook, everything but the queen for a
+ * queen), which is what ThreatOrder reads; adding the queen and the king gives
+ * every attacked square, the history index.  One pass serves both.
+ */
+static void enemy_attacks(const Position *pos, SearchStack *ss) {
+    int them = !pos->side;
+    U64 occ = pos->occ, b;
+    U64 t = pawn_attacks_bb(them, pieces_cp(pos, them, PAWN));
+    ss->byLesser[KNIGHT] = ss->byLesser[BISHOP] = t;
+    b = pieces_cp(pos, them, KNIGHT);
+    while (b) t |= KnightAttacksBB[pop_lsb(&b)];
+    b = pieces_cp(pos, them, BISHOP);
+    while (b) t |= bishop_attacks(pop_lsb(&b), occ);
+    ss->byLesser[ROOK] = t;
+    b = pieces_cp(pos, them, ROOK);
+    while (b) t |= rook_attacks(pop_lsb(&b), occ);
+    ss->byLesser[QUEEN] = t;
+    b = pieces_cp(pos, them, QUEEN);
+    while (b) t |= queen_attacks(pop_lsb(&b), occ);
+    t |= KingAttacksBB[lsb(pieces_cp(pos, them, KING))];
+    ss->threats = MainHistThreat ? t : 0;
+}
+
+/* Make ss->threats valid for MAIN_HIST.  Computed the first time a node reads
+ * or writes the butterfly table, so the many nodes that return before any
+ * quiet move is considered never pay for the attack map. */
+static inline void need_threats(const Position *pos, SearchStack *ss) {
+    if (!ss->threatsValid) {
+        enemy_attacks(pos, ss);
+        ss->threatsValid = 1;
+    }
+}
+
+/* Node entry: nothing computed yet, unless nothing will ever ask. */
+static inline void reset_threats(SearchStack *ss) {
+    ss->threats = 0;
+    ss->threatsValid = !MainHistThreat && !ThreatOrder;
+}
+
 static inline void hist_bump(int16_t *v, int bonus, int limit) {
     int b = bonus;
     if (b > limit) b = limit;
@@ -261,6 +315,17 @@ static int corr_value(const Thread *th, const Position *pos) {
     int v = CorrWPawn * pawn + CorrWMinor * minor + CorrWMajor * major
           + CorrWNonPawn * (npw + npb);
     return v / (256 * CORR_GRAIN);
+}
+
+/* The five entries corr_value will read at the child, fetched while the move
+ * is still being made rather than when the evaluation asks for them. */
+static inline void corr_prefetch(const Thread *th, const Position *pos) {
+    int c = pos->side;
+    __builtin_prefetch(&th->pawnCorrHist[c][pos->pawnKey & CORR_MASK]);
+    __builtin_prefetch(&th->minorCorrHist[c][pos->minorKey & CORR_MASK]);
+    __builtin_prefetch(&th->majorCorrHist[c][pos->majorKey & CORR_MASK]);
+    __builtin_prefetch(&th->nonPawnCorrHist[WHITE][c][pos->nonPawnKey[WHITE] & CORR_MASK]);
+    __builtin_prefetch(&th->nonPawnCorrHist[BLACK][c][pos->nonPawnKey[BLACK] & CORR_MASK]);
 }
 
 static void corr_bump(int16_t *e, int w, int diff) {
@@ -317,7 +382,8 @@ static void update_quiet_stats(Thread *th, SearchStack *ss, const Position *pos,
         ss->killers[1] = ss->killers[0];
         ss->killers[0] = best;
     }
-    hist_bump(&th->mainHist[us][move_from(best)][move_to(best)], bonus, HIST_MAX);
+    need_threats(pos, ss);
+    hist_bump(&MAIN_HIST(th, ss, us, best), bonus, HIST_MAX);
     update_cont_hist(ss, pc, move_to(best), bonus);
     if (PawnHistWeight) hist_bump(&pawnHist[pc * 64 + move_to(best)], bonus, HIST_MAX);
 
@@ -331,7 +397,7 @@ static void update_quiet_stats(Thread *th, SearchStack *ss, const Position *pos,
         Move m = quiets[i];
         if (m == best) continue;
         int p = pos->board[move_from(m)];
-        hist_bump(&th->mainHist[us][move_from(m)][move_to(m)], -bonus, HIST_MAX);
+        hist_bump(&MAIN_HIST(th, ss, us, m), -bonus, HIST_MAX);
         update_cont_hist(ss, p, move_to(m), -bonus);
         if (PawnHistWeight) hist_bump(&pawnHist[p * 64 + move_to(m)], -bonus, HIST_MAX);
     }
@@ -438,6 +504,11 @@ static void mp_init(MovePicker *mp, const Position *pos, Thread *th, SearchStack
 
 static void score_noisy(MovePicker *mp) {
     const Position *pos = mp->pos;
+    /* A capture that also checks is two threats at once, and the reply has
+     * to answer the check first.  Direct checks only; CaptCheckBonus = 0
+     * leaves the ordering as it was. */
+    U64 checkSq[PIECE_TYPE_NB];
+    if (CaptCheckBonus) pos_check_squares(pos, checkSq);
     for (int i = 0; i < mp->size; i++) {
         Move m = mp->moves[i];
         int pc = pos->board[move_from(m)];
@@ -450,6 +521,8 @@ static void score_noisy(MovePicker *mp) {
               + mp->th->captHist[pc][move_to(m)][victim] / CaptHistDiv;
         if (move_type(m) == MT_PROMO)
             s += move_promo(m) == QUEEN ? 8 * SeeValue[QUEEN] : -8 * SeeValue[QUEEN];
+        if (CaptCheckBonus && (checkSq[piece_type(pc)] & bb_of(move_to(m))))
+            s += CaptCheckBonus;
         mp->scores[i] = s;
     }
 }
@@ -465,15 +538,49 @@ static void score_quiet(MovePicker *mp) {
         && (ss - 1)->movedPiece != NO_PIECE)
         counter = th->counterMove[(ss - 1)->movedPiece][move_to((ss - 1)->move)];
 
+    /*
+     * Threats from cheaper pieces.  History knows which squares have worked
+     * before; it does not know that the knight about to be moved is attacked
+     * by a pawn right now, or that the square it is going to is.  A piece
+     * attacked by something cheaper than itself is a piece that has to move,
+     * and a square attacked by something cheaper is one it should not move
+     * to.  byLesser[pt] is every square the enemy attacks with a piece worth
+     * less than pt.
+     */
+    need_threats(pos, ss);
+    const U64 *byLesser = ss->byLesser;
+    U64 checkSq[PIECE_TYPE_NB] = { 0 };
+    if (QuietCheckBonus) {
+        int ksq = lsb(pieces_cp(pos, !us, KING));
+        checkSq[PAWN]   = PawnAttacksBB[!us][ksq];
+        checkSq[KNIGHT] = KnightAttacksBB[ksq];
+        checkSq[BISHOP] = bishop_attacks(ksq, pos->occ);
+        checkSq[ROOK]   = rook_attacks(ksq, pos->occ);
+        checkSq[QUEEN]  = checkSq[BISHOP] | checkSq[ROOK];
+    }
+
     for (int i = 0; i < mp->size; i++) {
         Move m = mp->moves[i];
         int from = move_from(m), to = move_to(m);
         int pc = pos->board[from];
-        int s = th->mainHist[us][from][to]
+        int s = MAIN_HIST(th, ss, us, m) * MainHistOrder / 64
               + 2 * (ss - 1)->contHist[pc * 64 + to]
               +     (ss - 2)->contHist[pc * 64 + to]
               +     (ss - 4)->contHist[pc * 64 + to] / 2;
         if (PawnHistWeight) s += pawnHist[pc * 64 + to] * PawnHistWeight / 128;
+        if (ThreatOrder) {
+            /* per piece type, in this table's units: history here spans about
+             * 0.4 of Stockfish's, and these are Stockfish's weights scaled to
+             * match before ThreatOrder (percent) is applied */
+            static const int Weight[PIECE_TYPE_NB] = { 0, 58, 58, 102, 207, 0 };
+            int pt = piece_type(pc);
+            int v = (byLesser[pt] & bb_of(to)) ? -95
+                  : (byLesser[pt] & bb_of(from)) ? 100 : 0;
+            s += Weight[pt] * v * ThreatOrder / 100;
+        }
+        if (QuietCheckBonus && (checkSq[piece_type(pc)] & bb_of(to))
+            && pos_see_ge(pos, m, -75))
+            s += QuietCheckBonus;
         if (m == ss->killers[0]) s += 1 << 21;
         else if (m == ss->killers[1]) s += 1 << 20;
         else if (m == counter) s += 1 << 19;
@@ -485,6 +592,7 @@ static void score_evasions(MovePicker *mp) {
     const Position *pos = mp->pos;
     SearchStack *ss = mp->ss;
     int us = pos->side;
+    need_threats(pos, ss);
     for (int i = 0; i < mp->size; i++) {
         Move m = mp->moves[i];
         int from = move_from(m), to = move_to(m);
@@ -493,7 +601,7 @@ static void score_evasions(MovePicker *mp) {
                           - piece_type(pos->board[from]);
         } else {
             int pc = pos->board[from];
-            mp->scores[i] = mp->th->mainHist[us][from][to]
+            mp->scores[i] = MAIN_HIST(mp->th, ss, us, m)
                           + (ss - 1)->contHist[pc * 64 + to];
             if (m == ss->killers[0]) mp->scores[i] += 1 << 21;
         }
@@ -702,6 +810,8 @@ static int qsearch(Thread *th, SearchStack *ss, int alpha, int beta, int depth) 
     ss->inCheck = pos->checkers != 0;
     ss->moveCount = 0;
     if (pvNode) (ss + 1)->pvLine[0] = MOVE_NONE;
+    /* only evasions read the butterfly table in quiescence */
+    reset_threats(ss);
 
     int found;
     TTEntry *tte = tt_probe(pos->key, &found);
@@ -730,6 +840,12 @@ static int qsearch(Thread *th, SearchStack *ss, int alpha, int beta, int depth) 
             bestScore = ttScore;
 
         if (bestScore >= beta) {
+            /* A stand-pat cutoff says only "at least beta"; the static
+             * evaluation above it is an estimate, not a search result, so
+             * report something between the two rather than all of it. */
+            if (QsFailHighAvg && bestScore < VALUE_TB_WIN
+                && bestScore > -VALUE_TB_WIN)
+                bestScore = (bestScore + beta) / 2;
             if (!found)
                 tt_store(tte, pos->key, score_to_tt(bestScore, ply), rawEval,
                          BOUND_LOWER, -4, MOVE_NONE, 0);
@@ -749,12 +865,21 @@ static int qsearch(Thread *th, SearchStack *ss, int alpha, int beta, int depth) 
     int prevSq = (ss - 1)->move != MOVE_NONE && (ss - 1)->move != MOVE_NULL
                  ? move_to((ss - 1)->move) : SQ_NONE;
 
+    U64 checkSq[PIECE_TYPE_NB];
+    int checkSqReady = 0;
+
     while ((m = mp_next(&mp)) != MOVE_NONE) {
-        if (!pos_legal(pos, m)) continue;
+        /* Every move the picker returns is legal already: the generators
+         * filter their output and the table move is checked on entry.  Asking
+         * again here was 2% of the engine's time for nothing. */
+#ifdef CE_DEBUG
+        if (!pos_legal(pos, m)) abort();
+#endif
         moveCount++;
 
         int capture = pos_is_capture(pos, m);
-        int givesCheck = pos_gives_check(pos, m);
+        if (!checkSqReady) { pos_check_squares(pos, checkSq); checkSqReady = 1; }
+        int givesCheck = pos_gives_check_cs(pos, m, checkSq);
 
         if (bestScore > VALUE_MATED_IN_MAX_PLY && !ss->inCheck) {
             /* futility: even winning the piece cannot raise alpha */
@@ -773,15 +898,30 @@ static int qsearch(Thread *th, SearchStack *ss, int alpha, int beta, int depth) 
             }
             /* don't search losing captures */
             if (!pos_see_ge(pos, m, -QsSeeMargin)) continue;
+        } else if (QsEvasionPrune && ss->inCheck && bestScore > VALUE_MATED_IN_MAX_PLY
+                   && !capture && !givesCheck) {
+            /*
+             * In check, once one reply has been found that does not lose, a
+             * further quiet evasion is only worth searching if it is not
+             * simply bad.  Quiescence has no depth to spend on these, and
+             * every one of them is a full node; a quiet move with a poor
+             * continuation record, or one that drops material, is not where
+             * the refutation of the check is going to be.
+             */
+            int pc = pos->board[move_from(m)];
+            int h = (ss - 1)->contHist[pc * 64 + move_to(m)]
+                  + (ss - 2)->contHist[pc * 64 + move_to(m)];
+            if (h < QsEvasionHist) continue;
+            if (!pos_see_ge(pos, m, -QsSeeMargin)) continue;
         }
 
         ss->move = m;
         ss->movedPiece = pos->board[move_from(m)];
         ss->contHist = &th->contHist[ss->movedPiece][move_to(m)][0];
-        (void)capture;
 
         pos_do_move(pos, m);
-        tt_prefetch(pos->key);
+        if (!TtPrefetchEarly) tt_prefetch(pos->key);
+        if (CorrPrefetch) { corr_prefetch(th, pos); eval_prefetch(pos); }
         int score = -qsearch(th, ss + 1, -beta, -alpha, depth - 1);
         pos_undo_move(pos, m);
 
@@ -800,6 +940,10 @@ static int qsearch(Thread *th, SearchStack *ss, int alpha, int beta, int depth) 
 
     if (ss->inCheck && moveCount == 0)
         return -VALUE_MATE + ply;
+
+    if (QsFailHighAvg && bestScore > beta && bestScore < VALUE_TB_WIN
+        && bestScore > -VALUE_TB_WIN)
+        bestScore = (bestScore + beta) / 2;
 
     tt_store(tte, pos->key, score_to_tt(bestScore, ply), rawEval,
              bestScore >= beta ? BOUND_LOWER : BOUND_UPPER, -4, bestMove, ttPv || pvNode);
@@ -829,6 +973,8 @@ static int search_node(Thread *th, SearchStack *ss, int alpha, int beta, int dep
     (ss + 1)->doubleExt = ss->doubleExt;
     (ss + 2)->killers[0] = (ss + 2)->killers[1] = MOVE_NONE;
     (ss + 2)->cutoffCnt = 0;
+    int priorReduction = (ss - 1)->reduction;
+    (ss + 1)->reduction = 0;
 
     if (!rootNode) {
         if (pos_is_draw(pos)) return VALUE_DRAW;
@@ -866,16 +1012,33 @@ static int search_node(Thread *th, SearchStack *ss, int alpha, int beta, int dep
     int ttBound = found ? tt_bound(tte) : BOUND_NONE;
     int ttPv = pvNode || (found && tt_is_pv(tte));
     int ttCapture = ttMove != MOVE_NONE && pos_is_capture(pos, ttMove);
+    ss->ttHit = found;
+    /* An excluded search is this same position re-entered through the same
+     * frame, and the child of the move that follows it reads this frame's
+     * attack map: keep it. */
+    if (!excluded) {
+        reset_threats(ss);
+    }
 
     if (!pvNode && !excluded && found && ttDepth >= depth && ttScore != VALUE_NONE
         && (ttBound & (ttScore >= beta ? BOUND_LOWER : BOUND_UPPER))) {
         if (ttMove != MOVE_NONE && ttScore >= beta && !ttCapture
             && pos_pseudo_legal(pos, ttMove) && pos_legal(pos, ttMove)) {
             int bonus = stat_bonus(depth);
-            hist_bump(&th->mainHist[us][move_from(ttMove)][move_to(ttMove)],
+            need_threats(pos, ss);
+            hist_bump(&MAIN_HIST(th, ss, us, ttMove),
                       bonus, HIST_MAX);
             update_cont_hist(ss, pos->board[move_from(ttMove)], move_to(ttMove), bonus);
         }
+        /* The opponent's move was one of the first they tried and it is
+         * already known to fail here: mark it down where it was chosen. */
+        if (EarlyRefute && ttScore >= beta && (ss - 1)->moveCount <= 3
+            && (ss - 1)->move != MOVE_NONE && (ss - 1)->move != MOVE_NULL
+            && (ss - 1)->movedPiece != NO_PIECE
+            && pos_state(pos)->captured == NO_PIECE
+            && move_type((ss - 1)->move) != MT_PROMO)
+            update_cont_hist(ss - 1, (ss - 1)->movedPiece, move_to((ss - 1)->move),
+                             -stat_bonus(depth + 1));
         if (pos->halfmove < 90) return ttScore;
     }
 
@@ -898,6 +1061,27 @@ static int search_node(Thread *th, SearchStack *ss, int alpha, int beta, int dep
         }
         eval = ss->staticEval = corrected_eval(th, pos, rawEval);
 
+        /*
+         * The opponent's last move, judged by what it did to the static
+         * evaluation.  (ss-1)->staticEval is the position before it from their
+         * side and ss->staticEval the position after it from ours, so their
+         * sum is how much the move cost them.  A quiet move that improved
+         * their evaluation is worth trying again; one that made it worse is
+         * not.  This is information the search already has at every node and
+         * otherwise throws away.
+         */
+        if (EvalDiffHist && (ss - 1)->move != MOVE_NONE && (ss - 1)->move != MOVE_NULL
+            && (ss - 1)->staticEval != VALUE_NONE
+            && pos_state(pos)->captured == NO_PIECE
+            && move_type((ss - 1)->move) != MT_PROMO) {
+            int b = -EvalDiffHist * ((ss - 1)->staticEval + ss->staticEval);
+            if (b < -2000) b = -2000;
+            if (b > 1600) b = 1600;
+            b += EvalDiffOffset;
+            Move pm = (ss - 1)->move;
+            hist_bump(&MAIN_HIST(th, ss - 1, !us, pm), b, HIST_MAX);
+        }
+
         /* trust a TT score over the static eval when it is a usable bound */
         if (ttScore != VALUE_NONE
             && (ttBound & (ttScore > eval ? BOUND_LOWER : BOUND_UPPER)))
@@ -911,6 +1095,21 @@ static int search_node(Thread *th, SearchStack *ss, int alpha, int beta, int dep
             improving = ss->staticEval > (ss - 4)->staticEval;
         else
             improving = 1;
+    }
+
+    /*
+     * Hindsight.  This node was reached through a reduced search, and the
+     * static evaluations either side of the move that led here say whether
+     * the reduction was deserved.  If the move did not make the opponent's
+     * position worse, a heavily reduced line gets a ply back; if both sides'
+     * evaluations agree the position is comfortable for the side that moved,
+     * a reduced line loses one more.
+     */
+    if (Hindsight && !excluded && !ss->inCheck && priorReduction > 0
+        && (ss - 1)->staticEval != VALUE_NONE) {
+        int sum = ss->staticEval + (ss - 1)->staticEval;
+        if (priorReduction >= 3 && sum <= 2) depth++;
+        if (depth >= 2 && sum > HindsightMargin) depth--;
     }
 
     if (!pvNode && !excluded && depth < RfpMaxDepth && eval < VALUE_TB_WIN) {
@@ -974,7 +1173,10 @@ static int search_node(Thread *th, SearchStack *ss, int alpha, int beta, int dep
                     probcutBeta - ss->staticEval, 0);
             Move m;
             while ((m = mp_next(&mp)) != MOVE_NONE) {
-                if (m == excluded || !pos_legal(pos, m)) continue;
+                if (m == excluded) continue;
+#ifdef CE_DEBUG
+                if (!pos_legal(pos, m)) abort();
+#endif
                 ss->move = m;
                 ss->movedPiece = pos->board[move_from(m)];
                 ss->contHist = &th->contHist[ss->movedPiece][move_to(m)][0];
@@ -1002,11 +1204,26 @@ static int search_node(Thread *th, SearchStack *ss, int alpha, int beta, int dep
     if (depth <= 0) return qsearch(th, ss, alpha, beta, 0);
 
 moves_loop:;
+    /*
+     * The small ProbCut.  The table already holds a lower bound, from a
+     * search nearly as deep as this one, that clears beta by a wide margin:
+     * that is what ProbCut would have gone looking for, found without making
+     * a move.  Also reached in check, which the full ProbCut skips.
+     */
+    if (SmallProbcut && !pvNode && !excluded && found
+        && (ttBound & BOUND_LOWER) && ttDepth >= depth - 4
+        && ttScore != VALUE_NONE && ttScore >= beta + SmallProbcut
+        && ttScore < VALUE_TB_WIN && ttScore > -VALUE_TB_WIN
+        && beta < VALUE_TB_WIN && beta > -VALUE_TB_WIN)
+        return beta + SmallProbcut;
+
     MovePicker mp;
     mp_init(&mp, pos, th, ss, ttMove, MP_MAIN, 0, 0);
 
     Move quiets[64], caps[32];
     int quietCount = 0, capCount = 0;
+    U64 checkSq[PIECE_TYPE_NB];
+    int checkSqReady = 0;
     int bestScore = -VALUE_INFINITE;
     Move bestMove = MOVE_NONE;
     int moveCount = 0;
@@ -1014,7 +1231,9 @@ moves_loop:;
 
     while ((m = mp_next(&mp)) != MOVE_NONE) {
         if (m == excluded) continue;
-        if (!pos_legal(pos, m)) continue;
+#ifdef CE_DEBUG
+        if (!pos_legal(pos, m)) abort();
+#endif
 
         if (rootNode) {
             int isRoot = 0;
@@ -1027,7 +1246,8 @@ moves_loop:;
         ss->moveCount = moveCount;
 
         int capture = pos_is_capture(pos, m);
-        int givesCheck = pos_gives_check(pos, m);
+        if (!checkSqReady) { pos_check_squares(pos, checkSq); checkSqReady = 1; }
+        int givesCheck = pos_gives_check_cs(pos, m, checkSq);
         int movedPiece = pos->board[move_from(m)];
         /* Read off the board while the board still describes the position
          * before the move: once pos_do_move has run, board[to] holds the
@@ -1038,7 +1258,10 @@ moves_loop:;
 
         int hist = 0;
         if (!capture) {
-            hist = th->mainHist[us][move_from(m)][move_to(m)]
+            /* also leaves this node's attack map valid for the child, which
+             * reads it through ss - 1 when it credits this move */
+            need_threats(pos, ss);
+            hist = MAIN_HIST(th, ss, us, m)
                  + (ss - 1)->contHist[movedPiece * 64 + move_to(m)]
                  + (ss - 2)->contHist[movedPiece * 64 + move_to(m)];
             if (PawnHistWeight)
@@ -1113,6 +1336,10 @@ moves_loop:;
             int v = search_node(th, ss, singularBeta - 1, singularBeta,
                                 singularDepth, cutNode, 0);
             ss->excluded = MOVE_NONE;
+            /* The excluded search ran in this same frame and left its own
+             * move count and table hit behind; the child reads both. */
+            ss->moveCount = moveCount;
+            ss->ttHit = found;
 
             if (g_stop) return VALUE_DRAW;
 
@@ -1149,7 +1376,8 @@ moves_loop:;
         if ((ss + 1)->doubleExt < ss->doubleExt) (ss + 1)->doubleExt = ss->doubleExt;
 
         pos_do_move(pos, m);
-        tt_prefetch(pos->key);
+        if (!TtPrefetchEarly) tt_prefetch(pos->key);
+        if (CorrPrefetch) { corr_prefetch(th, pos); eval_prefetch(pos); }
 
         int64_t nodesBefore = rootNode ? th->nodes : 0;
         int score;
@@ -1226,11 +1454,18 @@ moves_loop:;
             if (d < 1) d = 1;
             if (d > newDepth) d = newDepth;
 
+            ss->reduction = newDepth - d;
             score = -search_node(th, ss + 1, -(alpha + 1), -alpha, d, 1, 0);
+            ss->reduction = 0;
 
             if (score > alpha && d < newDepth) {
                 int deeper = newDepth
                            + (score > bestScore + LmrDeeperMargin && newDepth < depth);
+                /* ...and one shallower when the reduced search only just got
+                 * over the line: barely better than what this node already
+                 * has is not a reason to pay the full depth for it. */
+                if (LmrShallower && score < bestScore + newDepth && deeper > d + 1)
+                    deeper--;
                 score = -search_node(th, ss + 1, -(alpha + 1), -alpha, deeper,
                                      !cutNode, 0);
                 if (!capture) {
@@ -1321,17 +1556,70 @@ moves_loop:;
     if (moveCount == 0)
         return excluded ? alpha : (ss->inCheck ? -VALUE_MATE + ply : VALUE_DRAW);
 
+    /* A fail-high is a lower bound, and the further it overshoots beta the
+     * less of the overshoot is real -- one lucky line can carry it.  Pull it
+     * towards beta, less so the deeper the search behind it. */
+    if (FailHighAvg && bestScore >= beta
+        && bestScore < VALUE_TB_WIN && bestScore > -VALUE_TB_WIN
+        && alpha < VALUE_TB_WIN && alpha > -VALUE_TB_WIN
+        && beta < VALUE_TB_WIN && beta > -VALUE_TB_WIN)
+        bestScore = (bestScore * depth + beta) / (depth + 1);
+
     if (bestMove != MOVE_NONE) {
         if (!pos_is_capture(pos, bestMove))
             update_quiet_stats(th, ss, pos, bestMove,
                                depth + (bestScore > beta + QuietBonusMargin),
                                quiets, quietCount);
         update_capture_stats(th, pos, bestMove, depth, caps, capCount);
-    } else if (!pos->checkers && (ss - 1)->move != MOVE_NONE
-               && (ss - 1)->move != MOVE_NULL && (ss - 1)->movedPiece != NO_PIECE) {
-        /* reward the opponent's previous move: it caused a fail-low here */
-        update_cont_hist(ss, (ss - 1)->movedPiece, move_to((ss - 1)->move),
-                         -stat_bonus(depth));
+        /* The opponent's quiet move came first in their list -- first after
+         * the table's move, if they had one -- and it has just been
+         * refuted.  Their ordering put it there; tell it so. */
+        if (EarlyRefute && (ss - 1)->move != MOVE_NONE && (ss - 1)->move != MOVE_NULL
+            && (ss - 1)->movedPiece != NO_PIECE
+            && (ss - 1)->moveCount == 1 + (ss - 1)->ttHit
+            && pos_state(pos)->captured == NO_PIECE
+            && move_type((ss - 1)->move) != MT_PROMO)
+            update_cont_hist(ss - 1, (ss - 1)->movedPiece, move_to((ss - 1)->move),
+                             -stat_bonus(depth));
+    } else if ((ss - 1)->move != MOVE_NONE && (ss - 1)->move != MOVE_NULL
+               && (ss - 1)->movedPiece != NO_PIECE) {
+        Move prev = (ss - 1)->move;
+        if (PriorFailLow == 0) {
+            /* The old update, kept so the fix below can be measured against
+             * it.  It said it rewarded the previous move and penalised it,
+             * and it passed `ss` where the previous move's frame is `ss - 1`,
+             * so every weight landed one continuation ply out of place. */
+            if (!pos->checkers)
+                update_cont_hist(ss, (ss - 1)->movedPiece, move_to(prev),
+                                 -stat_bonus(depth));
+        } else if (PriorFailLow == 3) {
+            /* no update at all */
+        } else if (PriorFailLow == 4) {
+            /* The old penalty, aimed at the frame the move was chosen in. */
+            if (!pos->checkers && pos_state(pos)->captured == NO_PIECE
+                && move_type(prev) != MT_PROMO)
+                update_cont_hist(ss - 1, (ss - 1)->movedPiece, move_to(prev),
+                                 -stat_bonus(depth) * 3 / 4);
+        } else if (pos_state(pos)->captured == NO_PIECE
+                   && move_type(prev) != MT_PROMO) {
+            /*
+             * Nothing here raised alpha, so the opponent's quiet move that led
+             * here refuted everything we had: from their side of the board it
+             * failed high.  Credit it in their continuation histories -- the
+             * frame is ss - 1, the node where that move was chosen -- and,
+             * from PriorFailLow = 2, in their butterfly table, scaled by how
+             * convincing the refutation was.
+             */
+            int bonus = stat_bonus(depth);
+            if (PriorFailLow >= 2) {
+                int mult = (depth > 6) + (pvNode || cutNode)
+                         + ((ss - 1)->moveCount > 11);
+                bonus = bonus * (mult + 1) / 2;
+                hist_bump(&MAIN_HIST(th, ss - 1, !us, prev),
+                          bonus / 2, HIST_MAX);
+            }
+            update_cont_hist(ss - 1, (ss - 1)->movedPiece, move_to(prev), bonus);
+        }
     }
 
     if (!excluded) {

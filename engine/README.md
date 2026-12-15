@@ -23,6 +23,48 @@ itself, see `engine: polyglot:` in `config.yml`) and the trained network in
 
 ## What changed last, and what it is worth
 
+December 2026. Each change was measured against the build before it with
+everything else held fixed: 25k nodes a move, one thread, 64 MB, `blend`, game
+pairs from `openings_big.epd` scored pentanomially (`tools/pairs.py`, see
+below).
+
+| change | measured |
+| --- | --- |
+| quiet moves ordered by threats from cheaper pieces (`ThreatOrder`) | **+12.9 +/- 9.1** over 2542 games, no cost in speed |
+| the butterfly history indexed by whether the move's squares are attacked (`MainHistThreat`) | **+23.5 +/- 11.7** over 1526 games (SPRT H1), on top of the above |
+| five speed changes that alter no node of any search | **+13% nodes per second**: bench 13 in 686 ms against 775 |
+| the hand-crafted evaluation made colour-symmetric (`InitOutflankFix = 2`) | +3.4 +/- 6.1 over 3000 games; it had disagreed with its own mirror image in 1035 of 4000 positions |
+
+Together, against the build this round started from (uiagBot 1.3):
+**+34.4 +/- 8.7 Elo over 1600 games at 10+0.1**, one thread each, played to
+the end without early stopping; and **+37.8 +/- 10.3 over 2000 games at 25k
+nodes**, which takes speed out of the comparison and so measures the search
+and evaluation changes alone. On the clock the new build lost one game on
+time and 1.3 four, out of 1600, with a 150 ms grace on a machine that was
+running another job throughout.
+An earlier, SPRT-stopped run of the same comparison, with a build that searches
+identically (the switches added after it all default to off), gave +32.3 +/-
+19.0 over 334 games at 10+0.1 (SPRT [0, 10], H1), with no time forfeits on
+either side.
+
+At a longer clock, **30+0.3, +25.5 +/- 18.4 over 300 games**, no time
+forfeits. With **four threads a side**, closer to how the bot plays (it runs
+six), at 200k nodes a move between them: **+19.7 +/- 14.1 over 600 games**.
+Both are smaller than the 10+0.1 figure, and that is the direction to expect
+-- these searches go deeper, and ordering and history gains tend to shrink as
+depth grows -- but both are clearly positive. For the bot's own blitz and
+rapid games, +20 is the better guess than +34.
+
+Fourteen other things were implemented and measured this round; thirteen are
+left off and still reachable, one was removed, and all fourteen are under
+"Things that were tried and left off", with their numbers. Most of them are Stockfish's, and most of them did nothing here,
+which is a result worth having in itself: the two changes that paid were both
+about *threats*, information the search had not been using at all, while the
+ideas that refine what it already did -- another history, another depth
+adjustment, another pruning rule -- found nothing left to refine.
+
+### The round before (October 2026)
+
 | change | measured |
 | --- | --- |
 | the accumulator's refresh cache | **+31.5 +/- 12.7** at 10+0.1 over 1008 games; +31.7% nodes per second at identical node counts |
@@ -48,7 +90,157 @@ sample and the true network gain is nearer its lower bound of +9.
 Eleven other things were implemented and measured and are *not* enabled; they
 are listed under "Things that were tried and left off", with their numbers. A
 twelfth, fusing the accumulator's passes, was measured and reverted outright
-rather than left reachable.
+rather than left reachable -- and then, in December, done differently and
+kept: see "Thirteen percent of speed that changed no decision".
+
+## December 2026 in detail
+
+### Threats in the quiet-move order
+
+History knows which from/to pairs have worked before. It does not know that
+the knight about to be moved is attacked by a pawn *right now*, or that the
+square it is going to is. `ThreatOrder` adds that to a quiet move's score: a
+piece attacked by something cheaper than itself is a piece that has to move,
+and a square attacked by something cheaper is one it should not move to.
+
+    weight[pt] * (to attacked by cheaper ? -95 : from attacked by cheaper ? +100 : 0)
+
+with weights 58 / 58 / 102 / 207 for knight, bishop, rook and queen --
+Stockfish 17's 144 / 144 / 256 / 517 scaled by 0.4, which is how much smaller
+this engine's history scale is -- times `ThreatOrder` percent. "Cheaper" means
+pawns for a minor, pawns and minors for a rook, everything but the queen for a
+queen.
+
+**+12.9 +/- 9.1 Elo over 2542 games.** It costs nothing in speed: the attack
+maps are built only when a node actually reaches its quiet moves, the cost per
+node is unchanged, and the tree to a fixed depth is 5% smaller. Doubling the
+weights scored -7.5 +/- 12.3.
+
+### The butterfly history, indexed by threats
+
+The same idea one level down. The butterfly table was `[colour][from][to]`;
+`MainHistThreat` makes it `[colour][from attacked][to attacked][from][to]`, so
+that a knight move from f3 to e5 that escapes an attack and the same move made
+on a quiet board no longer share one counter. "Attacked" here is any square the
+opponent attacks.
+
+**+23.5 +/- 11.7 Elo over 1526 games, SPRT H1**, measured on top of
+`ThreatOrder` -- the largest single search gain in this file.
+
+It is not free, and that is why the combined result above was measured on a
+clock: the table is four times the size, and a node that reaches its quiet
+moves now builds the full attack map. On bench 11 that comes to 5 to 7% more
+cycles per node, against a tree 18% smaller to the same depth. Two things keep
+it at that: the attack map is lazy -- `need_threats()` builds it on first use,
+so the many nodes that return before looking at a quiet move never pay -- and
+the one pass serves both this index and `ThreatOrder`'s cheaper-attacker maps.
+
+The lazy version also fixed a bug the eager one had. Razoring calls
+quiescence *on the same stack frame*, and quiescence reset that frame's attack
+map, so a node that razored, failed to cut, and went on to its moves read an
+empty map. It cost two nodes in 760,000 on bench 13, which is how it was found.
+
+Raising the butterfly table's share of the quiet score now that it is more
+informative -- Stockfish weights its own 2:1 -- scored -12.2 +/- 9.8 (SPRT
+H0), and splitting the continuation histories by in-check and capture the way
+Stockfish does scored +1.9 +/- 11.8. The threat index is what paid.
+
+### Thirteen percent of speed that changed no decision
+
+Five changes, each accepted on the evidence the refresh cache and the thread
+pool were accepted on: every bench position's node count is identical in all
+three `EvalMode`s, so the search decides exactly what it decided before, only
+sooner.
+
+| change | bench, cycles |
+| --- | --- |
+| the accumulator updated a tile at a time, in registers (`NnueFused`) | -4%, in `nnue` and in `blend` |
+| the material and square bonuses read from one precomputed table, over the occupied squares only | -5% |
+| a legality check the search repeated on moves the generator had already checked, removed | -3% |
+| the table fetch started inside `pos_do_move`, and the correction-history and pawn-hash entries the child will read prefetched (`TtPrefetchEarly`, `CorrPrefetch`) | -2% |
+| check squares computed once per node instead of a slider lookup per move | -1 to -2% |
+| **together, bench 13 in `blend`** | **775 ms -> 686 ms (median of 8, interleaved)** |
+
+The machine was not idle while these were measured -- another job held one or
+two cores throughout -- so each row is the median of six to fifteen interleaved
+runs, timed in thread cycles (`Thread Mcycles` in the bench output, which a
+busy scheduler inflates far less than wall time does), with this project's own
+match engines suspended for the duration.
+
+**The fused accumulator update deserves a word, because this file used to say
+it does not work.** It measured -4% the first time. That version applied a
+move's features in one traversal element by element, which interleaves the
+weight rows at the granularity of a single vector. This one takes the
+accumulator sixteen ymm registers -- 256 neurons -- at a time, applies every
+feature row to the tile while it sits in registers, and writes it once; each
+weight row is still read front to back in 512-byte runs. The refresh path uses
+it too: the rows a cached rebuild needs are collected first, and the cache
+entry and the accumulator are written in the same pass. `CE_NNUE_VERIFY`
+agrees with a from-scratch sum at every evaluation of a depth-11 bench, for
+net3 and for the 1536-wide net (whose L1 is six tiles), in `nnue` and
+`blend`, and with `NnueWalkBack` at 4 and 8.
+
+The material loop was the hottest single stretch of the hand-crafted
+evaluation. A sampling profile -- a thread that suspends the search once a
+millisecond and records where it was, since gprof does not work with this
+toolchain -- put 6% of the whole engine's time there, nearly all of it on the
+branch that skips an empty square. It now walks the occupied squares and reads
+a signed table rebuilt whenever a material multiplier changes; node counts
+after `setoption name MatQueenMg` agree with the old build as well.
+
+What is left, on the same profile: the accumulator and the hand-crafted
+evaluation about a fifth of the time each, table probes 6%, and nothing else
+above 5%.
+
+### The hand-crafted evaluation was not colour-symmetric
+
+A position and the same position with the colours swapped and the board
+flipped must evaluate the same from the side to move. Over 4000 positions from
+`testsuite/results/evalset.txt` the network does, exactly. The hand-crafted
+evaluation did not: **1035 of the 4000 differed from their own mirror
+images**, mostly by a few units and in places by 60, a third of a pawn.
+
+A trace of every block of `eval_hce_window` on the worst pairs found each one
+mirror-exact up to the initiative term, which measured how far apart the kings
+are as
+
+    |(file_wk - file_bk) + (rank_wk - rank_bk)|
+
+A colour swap negates the file difference and keeps the rank difference, so
+the same position reads |fd + rd| one way round and |fd - rd| the other --
+kings on c2 and e4 give 4, the mirror image of that 0 -- and its "no space to
+outflank" test (`== 0`) fires on different squares in each orientation for the
+same reason.
+
+`InitOutflankFix` offers two symmetric replacements, and both take the
+asymmetry to exactly 0 of 4000 in `hce`, `nnue` and `blend`:
+
+| `InitOutflankFix` | outflanking | "almost unwinnable" | 25k nodes |
+| --- | --- | --- | --- |
+| 0 | the old, asymmetric form | `== 0` | reference |
+| 1 | Stockfish 11: \|fd\| - \|rd\| | `< 0` | **-15.6 +/- 10.9** over 1692 games, SPRT H0 |
+| **2 (default)** | the old form averaged over both orientations: max(\|fd\|, \|rd\|) | `\|fd\| == \|rd\|`, at half weight | +3.4 +/- 6.1 over 3000 games |
+
+Stockfish's form is the principled one and it is clearly worse, which is less
+odd than it looks: every initiative weight (`InitOutflank`, `InitiativeDiv`,
+`InitConst`, ...) was fitted against the old form, and Stockfish's measure
+goes negative where the old one never did, which lowers "complexity" across a
+large share of all positions at once. The averaged form keeps what the tuner
+saw on average and removes only the asymmetry, so 2 is the default: an
+evaluation that disagrees with its own mirror image is a defect, and removing
+this one costs nothing.
+
+### Measuring: `tools/pairs.py`
+
+Everything in this section was measured with `testsuite/tools/pairs.py`. It
+plays game *pairs* -- one opening, each engine White once -- in worker
+processes that keep both engines alive, scores each pair as one of five
+outcomes, and stops as soon as the SPRT decides. The pentanomial count is the
+correct model (the two games of a pair are not independent) and a tighter
+one: a change that only now and then alters a game shows up as many 1-1 pairs
+and a small variance. Results arrive as the pairs finish rather than when a
+worker's whole slice does, about 80 games a minute at 25k nodes with seven
+workers, and on a clock it reports each engine's time forfeits.
 
 ## Tunable constants
 
@@ -721,6 +913,12 @@ disabled because they were measured and did not pay:
   in a strided interleave, which is what one fused pass does, is what it is bad
   at. Reading *fewer rows* is the only thing that pays here, which is why the
   cache is worth 30% and this is worth less than nothing.
+
+  **Superseded in December 2026.** The conclusion was about that
+  implementation, not about fusing: a register-tiled version, which keeps each
+  weight row a 512-byte sequential run, is **4% faster** in both `nnue` and
+  `blend` and is now the default (`NnueFused`). See "Thirteen percent of speed
+  that changed no decision".
 * **`NnueFiftyDamp`** -- the fifty-move damping, applied to the network.
   `taper()` has always scaled the hand-crafted score by (200 - halfmove) / 200
   and the network never saw it, so `nnue` reported the same number at halfmove
@@ -732,6 +930,75 @@ disabled because they were measured and did not pay:
 
 Set any of them to a non-zero value to try again; a longer time control is the
 obvious thing to vary for the ones that trade accuracy for speed.
+
+### Tried in December 2026 and left off
+
+All at 25k nodes, against the build with `ThreatOrder` and -- once it was in --
+`MainHistThreat` already on, with `tools/pairs.py`. "Stopped" means the run was
+ended by hand once the games left could no longer make the change worth
+adopting; the SPRT bounds were [0, 5] throughout.
+
+* **`PriorFailLow`** -- the fail-low update to the opponent's previous move.
+  The code said it *rewarded* that move and in fact penalised it, in a frame
+  one continuation ply out of place, which looked like a sign error and a frame
+  error together. Rewarding it in its own frame, as Stockfish does
+  (`PriorFailLow = 1`), scored **-18.7 +/- 16.7** over 800 games. The parent
+  node has already rewarded the move that failed high there; the old penalty
+  damps that reward, where the "fix" doubled it. Aiming the old penalty at the
+  right frame (`= 4`) is implemented and was not measured this round.
+* **`InitOutflankFix = 1`**, Stockfish's outflanking: **-15.6 +/- 10.9** over
+  1692 games, SPRT H0. See "The hand-crafted evaluation was not
+  colour-symmetric".
+* **`EvalDiffHist`** -- crediting the opponent's quiet move in the butterfly
+  table by what it did to the static evaluation, Stockfish's form scaled to
+  these units (k = 18, offset 700): **-14.9 +/- 10.6** over 1706 games, SPRT
+  H0. A gentler k = 6, offset 350 was not measured this round. The offset
+  matters more than it looks, because each side's static evaluation carries
+  its own tempo, so the sum for a perfectly neutral move is about 58, not 0.
+* **`MainHistOrder = 128`**, the butterfly table at twice its share of the
+  quiet-move score: **-12.2 +/- 9.8** over 2164 games, SPRT H0.
+* **`ThreatOrder = 200`** against 100: -7.5 +/- 12.3 over 1394 games, stopped.
+* **`SmallProbcut = 220`** -- Stockfish's "small ProbCut", returning at once on
+  a table lower bound from depth - 4 that clears beta by a margin: -5.8 +/- 8.2
+  over 3000 games.
+* **`QsEvasionPrune`** -- quiet evasions in quiescence skipped, once one reply
+  is known not to lose, when their continuation history is negative or they
+  lose material: -3.3 +/- 9.4 over 2400 games.
+* **`Hindsight`** -- Stockfish's depth adjustment after a reduced move, from
+  the static evaluations on either side of it: +2.7 +/- 11.5 over 1524 games,
+  stopped. The tree to a fixed depth is 27% smaller and the games do not
+  notice.
+* **`EarlyRefute`** -- penalising the opponent's early quiet move when it is
+  refuted at once, by a table cutoff or a best move: +4.7 +/- 11.4 over 1486
+  games, stopped.
+* **Continuation tables split by in-check and capture**, as Stockfish keeps
+  them: +1.9 +/- 11.8 over 1448 games, stopped -- and then removed rather than
+  left reachable. Splitting quadruples the continuation table to 5.3 MB a
+  thread, so even switched off it took `sizeof(Thread)` from 2.9 MB to 6.8 MB,
+  and a switch that is off should cost one integer test, not four megabytes.
+* **`FailHighAvg`, `QsFailHighAvg`** -- fail-high scores pulled towards beta,
+  by depth in the main search and to the midpoint in quiescence, tested
+  together: +1.2 +/- 9.0 over 2400 games.
+* **`CaptCheckBonus = 1024`** -- Stockfish 17's ordering bonus for a capture
+  that also checks: +1.0 +/- 9.4 over 2400 games.
+* **`LmrShallower`** -- a reduced move's re-search one ply shallower when it
+  only just beat the best so far, as Stockfish does: +5.6 +/- 9.5 over 2400
+  games, then +3.2 +/- 8.6 over 2900 more on a different opening sample;
+  pooled, **+4.3 +/- 6.4 over 5300 games**, 91% likely to be a gain and not
+  shown to be one. Of everything here it is the first to turn on if the
+  evidence improves.
+* **`QuietCheckBonus = 6500`** -- Stockfish's ordering bonus for a quiet check
+  that does not lose the piece: +5.1 +/- 9.4 over 2400 games, then -6.9 +/-
+  12.2 over 1366 more on a different opening sample; pooled, +0.7 +/- 7.5.
+  The first figure is what a screen's top few look like, as the next
+  section explains.
+
+The three that came out between +2 and +5 (`Hindsight`, `EarlyRefute`,
+`LmrShallower`) are not adopted and should not be read as small gains: at
++/- 11 a +4 is indistinguishable from nothing, and the point of "What the
+screen got wrong" below is that the best few of many such screens always look
+better than they are. `QuietCheckBonus` is the demonstration: +5.1 on its
+screen, +0.7 once a second sample was pooled with it.
 
 ### What the screen got wrong, and why it is in this file
 
@@ -794,6 +1061,21 @@ on this one -- the measured results in this file are the ones with error bars.
    baseline it has to beat. But the only reason it was rejected was a speed
    gap that has just moved, and re-running `ce-net2`-style same-binary duel
    against a 1536 export is cheap. 2048 remains a separate and much worse bet.
+
+   **December 2026: the gap is now measured, and it is smaller than hoped.**
+   `nnue/net_kb.pt` is the 1536-wide king-bucket net (held-out loss 0.008428
+   against net3's 0.008576), and it exports cleanly with `arch.L1` set to
+   1536; the export is at `nnue/net_kb1536.bin`, outside git like the other
+   training output, and loads with `--net ../nnue/net_kb1536.bin`. On its
+   scale it agrees with net3 (least-squares slope 1.013 over
+   4000 positions), so `NnueScale` would not need to move. After this
+   round's speed work it is **7.8% slower per node and 11.5% slower to depth
+   11** than net3 in `blend` -- not 25% any more. But the +33.8 in the table
+   above is measured against *net2*, as is net3's +18.5, so against net3 the
+   wide net is worth about +15 at a fixed node count; less 11.5% of speed,
+   which is roughly 10 Elo at 10+0.1, that is a few Elo at best on a short
+   clock. It is more likely to pay at the bot's longer controls than at
+   10+0.1, and it was not played this round.
 4. ~~**Re-tune the search margins against the network.**~~ **Done, and it is
    worth nothing.** `spsa.py --groups scaled` over 5600 games, confirmed at
    -0.1 +/- 7.5 Elo over 4000; the values it found are nearly the ones an
@@ -863,6 +1145,28 @@ on this one -- the measured results in this file are the ones with error bars.
     it does not match, and a pawn-hash entry is by construction a function of
     the pawn placement alone. Neither can carry anything stale into the next
     search.
+
+### Leads from December 2026
+
+14. **More threat information.** The two search gains this round were both
+    about threats -- which pieces the opponent attacks with cheaper pieces,
+    which squares it attacks at all -- and the per-node attack map now exists,
+    lazily, at every node that reaches its quiet moves. Using it in the
+    reductions and the pruning (a quiet move that rescues an attacked piece is
+    not a late move to cut) is the obvious next step; so is a capture history
+    that knows whether the target square is defended.
+15. **Refit the initiative weights against the symmetric outflanking.**
+    Stockfish's form lost 15.6 Elo only because every initiative weight had
+    been fitted against the old one. `InitOutflankFix = 1` with
+    `InitOutflank`, `InitiativeDiv`, `InitConst` and `InitBothFlanks` tuned
+    together is the honest test of whether the better-founded term is also the
+    better one.
+16. **The history-dependent margins after `MainHistThreat`.** `LmrHistDiv`,
+    `LmrHistMax`, `HistPruneMult` and `HistPruneDepth` were set against a
+    butterfly table with a quarter of the entries the threat-indexed one has,
+    so each entry now sees fewer of the updates and the values sit at a
+    different scale. An SPSA run over those four is cheap at fixed nodes and
+    the most likely place for the new table to be mis-scaled.
 
 ### What is probably not worth it
 

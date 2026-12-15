@@ -29,7 +29,11 @@ Measured against **Stockfish 19 64-bit at one thread** (CCRL 40/15: 3629),
 single-threaded, 256 MB hash, 30s+0.3s: **4.5/30, −301 Elo**, which puts
 uiagBot in the region of 3300 on that scale. See
 [`ccrl/SUBMISSION.md`](ccrl/SUBMISSION.md) for what that number is and is not
-worth.
+worth. That figure is for version 1.3. Version 1.4 adds threat-aware move
+ordering and history, a 13% faster search and a colour-symmetric hand-crafted
+evaluation, measured against 1.3 at **+34.4 +/- 8.7 Elo over 1600 games at
+10+0.1** and +25.5 +/- 18.4 at 30+0.3 — see [`engine/README.md`](engine/README.md).
+`python ccrl/build.py` packages it as `ccrl/dist/uiagBot-1.4.zip`.
 
 ---
 
