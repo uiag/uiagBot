@@ -12,7 +12,8 @@ abstract: >-
   move generator, a PVS search with modern pruning and Lazy SMP, and a choice
   of a hand-crafted evaluation or a (768 -> 1024) x 2 -> 1 perspective
   network with SCReLU, king-bucketed inputs and output buckets, trained from
-  scratch on the public Lichess evaluation dump. The repository also contains
+  scratch on positions from the public Lichess evaluation database and from
+  the engine's own games. The repository also contains
   the network's training pipeline, the test harness every change was measured
   with, and the bot that plays the engine on Lichess.
 keywords:

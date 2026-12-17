@@ -43,10 +43,13 @@ import zipfile
 ENGINE_NAME = "uiagBot"
 ENGINE_VERSION = "1.5"
 
-# `id author`.  SET YOUR FULL NAME HERE before submitting -- CCRL's submission
-# notes ask for "your name and nationality", and the name on the list is taken
-# from this string.
+# `id author`, and the name in readme.txt.  CCRL's submission notes ask for
+# "your name and nationality", and the name on the list is taken from this
+# string.  engine/uci.c announces the same name; the patch below keeps the
+# release in step with this constant if the two ever differ.
 ENGINE_AUTHOR = "Jakob Maisch"
+COPYRIGHT_YEAR = "2026"
+REPO_URL = "https://github.com/uiag/uiagBot"
 
 ID_NAME = f"{ENGINE_NAME} {ENGINE_VERSION}"
 PKG = f"{ENGINE_NAME}-{ENGINE_VERSION}"
@@ -101,7 +104,7 @@ PATCHES: list[tuple[str, str, str]] = [
     ),
     (
         "uci.c",
-        '            printf("id author jakob\\n");',
+        '            printf("id author Jakob Maisch\\n");',
         f'            printf("id author {ENGINE_AUTHOR}\\n");',
     ),
 
@@ -661,9 +664,11 @@ README_TXT = f"""\
 {ID_NAME} -- a UCI chess engine
 ================================================================
 
-Author:   {ENGINE_AUTHOR} (Germany)
-License:  GNU AGPL v3 (see LICENSE)
-Protocol: UCI
+Author:    {ENGINE_AUTHOR} (Germany)
+Copyright: (C) {COPYRIGHT_YEAR} {ENGINE_AUTHOR}
+License:   GNU AGPL v3 (see LICENSE)
+Source:    {REPO_URL}
+Protocol:  UCI
 
 
 Which file to run
@@ -672,7 +677,7 @@ Which file to run
   {PKG}-avx2.exe      requires AVX2 (Intel Haswell 2013 / AMD Zen or newer).
                            Use this one.
   {PKG}-popcnt.exe    requires only SSE4.2 + POPCNT.  Use this only if the
-                           AVX2 build will not start -- it is about 2.3x
+                           AVX2 build will not start -- it is about 2.6x
                            slower, because the network's accumulator falls
                            back to scalar code, and it therefore plays
                            noticeably weaker.  It is here for completeness,
@@ -739,8 +744,12 @@ What it is
 A bitboard engine written from scratch in C: magic-bitboard move generation,
 a PVS/negamax search with the usual modern pruning, Lazy SMP, and a choice of
 a hand-crafted evaluation or a (768 -> 1024) x 2 -> 1 perspective network with
-SCReLU, king-bucketed inputs and output buckets, trained on the lichess
-evaluation dump.  It is the engine behind a lichess bot of the same name.
+SCReLU, 8 king buckets and 8 output buckets.  It is the engine behind a
+lichess bot of the same name.
+
+The network was trained from random weights on positions from the Lichess
+evaluation database and on 55 M positions from uiagBot's own games, scored by
+its own search.  No other engine's code or network weights are in it.
 
 Developed with AI assistance (Claude).
 """

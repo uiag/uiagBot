@@ -30,8 +30,9 @@ The rules are in two places: the
 and the
 [*How to get your engine tested for CCRL*](http://kirill-kryukov.com/chess/discussion-board/viewtopic.php?t=11975)
 thread on the CCRL forum, which is where the submission format comes from.
-That thread is locked, so the post itself goes in a new topic — see
-[`SUBMISSION.md`](SUBMISSION.md).
+That thread is locked, so the post itself goes in a topic of its own, one per
+engine. The post is kept in `SUBMISSION.md`, which is local and not in the
+repository.
 
 | requirement | where it is met |
 | --- | --- |
@@ -111,9 +112,14 @@ determinism, draw and mate suites, and `bench 10` gives the same 175,220
 nodes as the AVX2 build; it is 2.6x slower (320 vs 840 knps) because the
 accumulator falls back to scalar code.
 
-The last of those commands is what the strength estimate in `SUBMISSION.md`
-rests on: 4.5/30 against Stockfish 19 single-threaded, which is the only
-opponent on this machine that is itself on the CCRL list.
+The last of those commands is what the strength estimate rests on. Stockfish
+19 at one thread is the only opponent on this machine that is itself on the
+CCRL list: 3628 ± 11 on 40/15, as computed in December 2026. Against it, the
+packaged 1.5 scored **5/30 (+0 =10 −20), −280 Elo**, which is about 3350 on
+that scale; 1.3 scored 4.5/30 in the same test. Thirty games is good to about
+±100 Elo, and 30+0.3 is not 40/15. The `UCI_Elo` ladder in the testsuite is on
+Stockfish's own scale, not CCRL's. So the submission quotes a range, 3350 to
+3400, and leaves the rest to CCRL's own games.
 
 ## Files
 
@@ -123,6 +129,6 @@ opponent on this machine that is itself on the CCRL list.
 | `src/ccrl_main.c` | `main()` for the release binary, replacing `engine/main.c` |
 | `src/net_embed.S` | `.incbin` of `net4.bin`, so the network ships inside the executable |
 | `validate.toml` | testsuite configuration aimed at `dist/`, not at `engine/` |
-| `SUBMISSION.md` | the forum post, ready to send, with the two blanks that need you |
+| `SUBMISSION.md` | the steps to publish a release and submit it, the GitHub release notes, and the forum post (BBCode). Local only: it is gitignored |
 | `build/` | staged sources and intermediate binaries; disposable, rebuilt every time |
 | `dist/` | the package |

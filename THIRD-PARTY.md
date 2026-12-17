@@ -6,9 +6,27 @@ exception noted below. This file records what each piece is, where it came
 from, and what its licence requires.
 
 The engine itself — `engine/` — contains no third-party code. Its search,
-evaluation, network and accumulator were written from scratch, and the network
-was trained on the public Lichess evaluation dump. No code, weights, or search
-output from another engine went into it.
+evaluation, network and accumulator were written from scratch, and no other
+engine's code or network weights are in it. Two things in it do come from
+Stockfish, and both are marked where they occur:
+
+* **Most of the network's training targets.** `engine/net4.bin` was trained
+  on 247.9 M positions from the Lichess evaluation database, each scored by
+  Stockfish in the Lichess analysis board, and on 55.1 M positions from
+  619,345 games uiagBot played against itself, each scored by its own search.
+  Every training batch is 70% the first and 30% the second. Details are under
+  [Data](#data) below and in [`nnue/README.md`](nnue/README.md).
+* **Some evaluation terms and one set of ordering weights.** Nine terms of the
+  hand-crafted evaluation (21 parameters) are re-implementations of Stockfish
+  11/12 terms, using Stockfish's values rescaled to this engine's pawn. They
+  are grouped under "terms taken from Stockfish 11/12" in `engine/tune.h`. The
+  weights of the threat-based quiet-move ordering in `engine/search.c` are
+  Stockfish's, scaled to this engine's history range. Several other search
+  ideas follow Stockfish, and the comments in `engine/tune.h` say which.
+
+The hand-crafted evaluation's own weights were Texel-tuned on the results of
+uiagBot's own games (`testsuite/tools/make_evalset.py`), not on Stockfish
+scores.
 
 ---
 
@@ -96,12 +114,17 @@ It is **not**:
 
 * a source of code — nothing from `third_party/stockfish/src/` is compiled
   into `engine/`, and the two share no files;
-* a source of network weights — `engine/net4.bin` was trained from the Lichess
-  evaluation dump and from uiagBot's own games, not distilled from
-  Stockfish's network;
-* a source of training labels — the labels are Lichess's published
-  evaluations and, for the self-play positions, uiagBot's own search scores
-  and game results (`engine/datagen.c`).
+* a source of network weights — `engine/net4.bin` was trained from random
+  weights, not distilled from Stockfish's network;
+* run to produce training data — this copy of Stockfish scored none of the
+  network's training positions.
+
+The network's training targets do come largely from Stockfish, just not from
+this copy. The Lichess evaluation database (see [Data](#data)) is Stockfish's
+analysis, and it is 70% of every training batch. The other 30% are uiagBot's
+own games, scored by uiagBot's own search (`engine/datagen.c`). The game
+results stored with those positions are not used as a target for net4
+(`--wdl 0`).
 
 The vendored source tree is kept because it is what the bundled binary was
 built from; the binary itself is gitignored (over GitHub's 100 MB limit) and
@@ -124,7 +147,8 @@ the licensing of the engine.
 | --- | --- |
 | **Lichess evaluation dump** | <https://database.lichess.org/#evals> |
 | **Licence** | Creative Commons CC0 (public domain dedication) |
-| **Role here** | training labels for `engine/net4.bin`, alongside positions from uiagBot's own games. The pipeline that turns the dump into training records is `nnue/extract.c`, `nnue/holdout.py` and `nnue/data.py` |
+| **What it contains** | positions (FEN) with Stockfish's analysis of each, *"produced by, and for, the Lichess analysis board, running various flavours of Stockfish within user browsers"*. No games and no results |
+| **Role here** | the larger part of the training data for `engine/net4.bin`: 247.9 M positions from the December 2026 release, trained towards Stockfish's score (the deepest evaluation's best line), 70% of every training batch. The other 30% are 55.1 M positions from uiagBot's own games. The pipeline that turns the dump into training records is `nnue/extract.c`, `nnue/holdout.py` and `nnue/data.py`. Every earlier network (net2, net3, in 1.0–1.4) was trained on this data alone |
 
 The dump itself is not in the repository — it is about 100 GB.
 

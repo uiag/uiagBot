@@ -670,9 +670,11 @@ python testsuite/tools/eval_compare.py        # both evaluations, same positions
 
 net4 has net3's shape with eight king buckets instead of four, and was trained
 on three things net3 never saw: the December 2026 lichess dump (247.9 M
-positions once the held-out ones are removed), 55 M positions from the
+positions once the held-out ones are removed, scored by Stockfish like every
+lichess evaluation, 70% of every batch), 55.1 M positions from 619,345 of the
 engine's own games at 5000 nodes a move, labelled with its own search score
-(`ce.exe datagen`, see `datagen.c`), and half the learning rate. The whole
+(30% of every batch; `ce.exe datagen`, see `datagen.c`), and half the learning
+rate. Game results are not part of the target. The whole
 account, including everything that did not help, is in
 [`../nnue/README.md`](../nnue/README.md); what matters for the engine is
 this:
@@ -1104,19 +1106,22 @@ on this one -- the measured results in this file are the ones with error bars.
    weight sweep could not test because `blend` computes both evaluations at
    every weight -- was measured separately against net3 and is **-34.9 +/-
    15.6 over 800 games**. See "In games". (measured: +0)
-1. **Generate training data from this engine's own games.** The network is
-   trained on 241 M lichess positions, which is a lot of data about positions
-   *Stockfish* reached. The distribution a search actually visits is
-   different, and every strong network is trained on self-play from the engine
-   that will use it. Play a few hundred million positions at a fixed shallow
-   depth, label with the engine's own deeper score, and retrain. This is the
-   single largest remaining gain and the one every other network improvement
-   multiplies. (+50 to +150)
-2. **Add the game result to the target.** The lichess dump has scores but no
-   outcomes, so the loss is `sigmoid(cp/400)` alone. Mixing in who actually
-   won -- `λ·wdl + (1-λ)·sigmoid(cp/400)` with λ around 0.3 -- is standard
-   because a score is an opinion and a result is not. Needs self-play data, so
-   it comes with the item above. (+20 to +40)
+1. ~~**Generate training data from this engine's own games.**~~ **Done in
+   1.5.** The network had been trained on 241 M lichess positions scored by
+   Stockfish, and the distribution a search actually visits is different.
+   net4 adds 55.1 M positions from 619,345 of the engine's own games at 5000
+   nodes a move, labelled with its own search score, as 30% of every batch.
+   The first 10% was worth **+41.8 +/- 22.1** at 25k nodes; beyond 20% more
+   gave nothing, and nor did deeper searches behind the labels. See "Retrained,
+   with the engine's own games" above and `../nnue/README.md`. (measured: the
+   whole retrain +62.2 +/- 15.4 over net3)
+2. ~~**Add the game result to the target.**~~ **Tried in 1.5 and rejected.**
+   The lichess dump has scores but no outcomes; the engine's own games have
+   both. With the result as 50% of the target, the first self-play data won
+   +8.5 where the same data at 0% won +41.8. At 25% it came out +5.9 +/- 10.3
+   against the 0% net, inside the noise, and -9.2 +/- 11.1 at a larger
+   self-play share. net4 trains on the score alone (`--wdl 0`). (measured: no
+   gain)
 3. ~~**King buckets and horizontal mirroring.**~~ **Done and adopted:
    +20.8 +/- 11.4 Elo at 10+0.1.** See "King buckets" above. The half of this
    item that said "then widen L1 to 1536 or 2048" was tried and rejected --

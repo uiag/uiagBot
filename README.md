@@ -20,17 +20,20 @@ default and the strongest).
 
 The network is a perspective net, `(768 -> 1024) x 2 -> 1`, with SCReLU,
 king-bucketed inputs with the files folded, and eight output buckets by piece
-count, quantised to int16 with an incremental accumulator. It was trained on
-the public [Lichess evaluation dump](https://database.lichess.org/#evals) and,
-since version 1.5, on positions from the engine's own games, scored by its own
-search — no games against another engine and no distillation of another
-engine's network or search.
+count, quantised to int16 with an incremental accumulator. It was trained from
+random weights on positions from the public
+[Lichess evaluation database](https://database.lichess.org/#evals) and, since
+version 1.5, on 55.1 M positions from 619,345 of the engine's own games,
+scored by its own search. That self-play data was the largest single gain in
+1.5. No other engine's code or network weights are in the engine. The data
+pipeline is described in [`nnue/README.md`](nnue/README.md), and attribution
+is in [`THIRD-PARTY.md`](THIRD-PARTY.md).
 
-Measured against **Stockfish 19 64-bit at one thread** (CCRL 40/15: 3629),
-single-threaded, 256 MB hash, 30s+0.3s: **4.5/30, −301 Elo**, which puts
-uiagBot in the region of 3300 on that scale. See
-[`ccrl/SUBMISSION.md`](ccrl/SUBMISSION.md) for what that number is and is not
-worth. That figure is for version 1.3. Version 1.4 adds threat-aware move
+Measured against **Stockfish 19 64-bit at one thread** (CCRL 40/15: 3628),
+single-threaded, 256 MB hash, 30s+0.3s, uiagBot 1.5 scored **5/30, −280 Elo**,
+which puts it in the region of 3350 on that scale (1.3 scored 4.5/30, −301).
+See [`ccrl/README.md`](ccrl/README.md) for what that number is and is not
+worth. Version 1.4 adds threat-aware move
 ordering and history, a 13% faster search and a colour-symmetric hand-crafted
 evaluation, measured against 1.3 at **+34.4 +/- 8.7 Elo over 1600 games at
 10+0.1** and +25.5 +/- 18.4 at 30+0.3 — see [`engine/README.md`](engine/README.md).
@@ -58,7 +61,7 @@ under `third_party/` is somebody else's; everything outside it is mine.
 | `homemade.py` | **mine** | the `MyEngine` class lichess-bot drives, implementing its `MinimalEngine` interface |
 | `lichess-bot.py` | **mine** | a seven-line shim; see below |
 | `third_party/lichess-bot/` | **lichess-bot devs** | the bridge between the Lichess Bot API and a chess engine. AGPL-3.0 |
-| `third_party/stockfish/` | **Stockfish devs** | Stockfish, used only as a sparring partner and as a referee for generating test positions. GPL-3.0. Never a source of code, weights or search output for the engine |
+| `third_party/stockfish/` | **Stockfish devs** | Stockfish, used only as a sparring partner and as a referee for generating test positions. GPL-3.0. No code or network weights from it are in the engine |
 
 Full attribution, versions and licence terms: [`THIRD-PARTY.md`](THIRD-PARTY.md).
 
@@ -97,6 +100,8 @@ commands. The development build defaults to 64 MB hash, one thread and
 one thread and `blend`, and carries the network inside the executable.
 
 ## Licence
+
+Copyright (C) 2026 Jakob Maisch.
 
 uiagBot is **AGPL-3.0** — see [`LICENSE`](LICENSE). It inherits that from
 lichess-bot, whose code it links against. The vendored Stockfish under

@@ -74,7 +74,7 @@ void uci_loop(void) {
 
         if (starts_with(s, "uci")) {
             printf("id name %s\n", ce_version());
-            printf("id author jakob\n");
+            printf("id author Jakob Maisch\n");
             printf("option name Hash type spin default 64 min 1 max 32768\n");
             printf("option name Threads type spin default 1 min 1 max 64\n");
             printf("option name MultiPV type spin default 1 min 1 max 64\n");
