@@ -6,7 +6,7 @@ and it holds nothing else. **Nothing here touches the engine the lichess bot
 runs.** `python ccrl/build.py` copies `engine/*.c` into `ccrl/build/src`,
 patches the copies, and compiles those; `engine/` stays exactly as it is, and
 the bot keeps its own settings from `config.yml` (6 threads, 1 GB hash,
-`net3.bin` read off the disk).
+`net4.bin` read off the disk).
 
 ```
 python ccrl/build.py          # patch, compile both targets, verify, zip
@@ -16,11 +16,11 @@ python ccrl/build.py --help   # (read the docstring: --no-verify, --keep-src, --
 Output:
 
 ```
-ccrl/dist/uiagBot-1.4/uiagBot-1.4-avx2.exe      <- the file to submit
-ccrl/dist/uiagBot-1.4/uiagBot-1.4-popcnt.exe    <- pre-AVX2 fallback
-ccrl/dist/uiagBot-1.4/readme.txt
-ccrl/dist/uiagBot-1.4/LICENSE
-ccrl/dist/uiagBot-1.4.zip                       
+ccrl/dist/uiagBot-1.5/uiagBot-1.5-avx2.exe      <- the file to submit
+ccrl/dist/uiagBot-1.5/uiagBot-1.5-popcnt.exe    <- pre-AVX2 fallback
+ccrl/dist/uiagBot-1.5/readme.txt
+ccrl/dist/uiagBot-1.5/LICENSE
+ccrl/dist/uiagBot-1.5.zip                       
 ```
 
 ## What CCRL requires, and where each requirement is met
@@ -60,9 +60,9 @@ stale against the engine it is packaging.
 
 | what | why |
 | --- | --- |
-| `id name` is `uiagBot 1.4`, not `ce 1.1` | CCRL lists an engine under the name it reports |
+| `id name` is `uiagBot 1.5`, not `ce 1.1` | CCRL lists an engine under the name it reports |
 | `id author` | likewise |
-| the network is linked into the `.exe` (`src/net_embed.S`) and loaded from memory | `engine/main.c` reads `net3.bin` out of the *current working directory*, which in a tournament is whatever the GUI set. One file, no configuration, no way for a tester to end up running the engine without its network |
+| the network is linked into the `.exe` (`src/net_embed.S`) and loaded from memory | `engine/main.c` reads `net4.bin` out of the *current working directory*, which in a tournament is whatever the GUI set. One file, no configuration, no way for a tester to end up running the engine without its network |
 | `Hash` defaults to 256 MB, not 64 | CCRL asks for it |
 | `EvalMode` starts at `blend`, not `hce` | `blend` is the strongest of the three. A GUI that never sends `setoption name EvalMode` would otherwise get the hand-crafted evaluation and about 170 Elo less |
 | the ~170 SPSA tuning options are not announced | they exist so a tuner can reach the search constants. 170 spin boxes in a tournament GUI is noise, and a tester who nudges one is no longer testing this engine. They stay settable by name |
@@ -107,8 +107,8 @@ reproducible both within a session and across restarts; and time management
 safe at all five controls it tries, the tightest being 3+0.02. The mate suite
 solves 20 of 21 — which `engine/ce.exe` also does, so it is a property of the
 engine and not of this packaging. The popcnt build passes the same perft,
-determinism, draw and mate suites, and `bench 10` gives the same 179,938
-nodes as the AVX2 build; it is 2.3x slower (260 vs 600 knps) because the
+determinism, draw and mate suites, and `bench 10` gives the same 175,220
+nodes as the AVX2 build; it is 2.6x slower (320 vs 840 knps) because the
 accumulator falls back to scalar code.
 
 The last of those commands is what the strength estimate in `SUBMISSION.md`
@@ -121,7 +121,7 @@ opponent on this machine that is itself on the CCRL list.
 | --- | --- |
 | `build.py` | the release build: staging, the patch list, both targets, the checks, the zip |
 | `src/ccrl_main.c` | `main()` for the release binary, replacing `engine/main.c` |
-| `src/net_embed.S` | `.incbin` of `net3.bin`, so the network ships inside the executable |
+| `src/net_embed.S` | `.incbin` of `net4.bin`, so the network ships inside the executable |
 | `validate.toml` | testsuite configuration aimed at `dist/`, not at `engine/` |
 | `SUBMISSION.md` | the forum post, ready to send, with the two blanks that need you |
 | `build/` | staged sources and intermediate binaries; disposable, rebuilt every time |

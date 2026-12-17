@@ -26,7 +26,8 @@ ROOT = os.path.dirname(HERE)
 ENGINE = os.path.join(ROOT, "engine")
 
 SOURCES = ["bitboard.c", "position.c", "movegen.c", "eval.c", "nnue.c",
-           "tt.c", "tune.c", "search.c", "api.c", "uci.c", "main.c"]
+           "tt.c", "tune.c", "search.c", "api.c", "uci.c", "main.c",
+           "datagen.c"]
 
 # Each: a label and a FEN the search has to resolve by playing the move type.
 POSITIONS = [
@@ -143,7 +144,10 @@ def find_compiler() -> str:
 def main() -> int:
     depth = int(sys.argv[1]) if len(sys.argv) > 1 else 11
     exe = os.path.join(ENGINE, "ce_verify.exe")
-    net = os.path.join(ENGINE, "net_random.bin")
+    # an optional second argument names another network to verify with, e.g.
+    # one written by `make_random_net.py <path> kb8` for a different bucket map
+    net = (os.path.abspath(sys.argv[2]) if len(sys.argv) > 2
+           else os.path.join(ENGINE, "net_random.bin"))
 
     if not os.path.isfile(net):
         print("no net_random.bin; run nnue/make_random_net.py first "

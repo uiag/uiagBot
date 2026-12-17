@@ -6,11 +6,12 @@
 # together cover every line exactly once with no overlap.
 #
 #     sh nnue/run_extract.sh [workers]
+#     IN=evaluationModel/other.jsonl OUTDIR=nnue/data2 sh nnue/run_extract.sh 7
 set -e
 cd "$(dirname "$0")/.."
 
-IN=evaluationModel/lichess_db_eval.jsonl
-OUTDIR=nnue/data
+IN=${IN:-evaluationModel/lichess_db_eval.jsonl}
+OUTDIR=${OUTDIR:-nnue/data}
 WORKERS=${1:-7}
 
 mkdir -p "$OUTDIR"

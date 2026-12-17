@@ -96,10 +96,12 @@ It is **not**:
 
 * a source of code — nothing from `third_party/stockfish/src/` is compiled
   into `engine/`, and the two share no files;
-* a source of network weights — `engine/net3.bin` was trained from the Lichess
-  evaluation dump, not distilled from Stockfish's network;
+* a source of network weights — `engine/net4.bin` was trained from the Lichess
+  evaluation dump and from uiagBot's own games, not distilled from
+  Stockfish's network;
 * a source of training labels — the labels are Lichess's published
-  evaluations.
+  evaluations and, for the self-play positions, uiagBot's own search scores
+  and game results (`engine/datagen.c`).
 
 The vendored source tree is kept because it is what the bundled binary was
 built from; the binary itself is gitignored (over GitHub's 100 MB limit) and
@@ -122,7 +124,7 @@ the licensing of the engine.
 | --- | --- |
 | **Lichess evaluation dump** | <https://database.lichess.org/#evals> |
 | **Licence** | Creative Commons CC0 (public domain dedication) |
-| **Role here** | the training labels for `engine/net3.bin`. The pipeline that turns the dump into training records is `nnue/extract.c` and `nnue/data.py` |
+| **Role here** | training labels for `engine/net4.bin`, alongside positions from uiagBot's own games. The pipeline that turns the dump into training records is `nnue/extract.c`, `nnue/holdout.py` and `nnue/data.py` |
 
 The dump itself is not in the repository — it is about 100 GB.
 

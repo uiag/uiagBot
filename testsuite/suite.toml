@@ -275,12 +275,21 @@ bench_command = "bench"
 options = { Hash = 64, Threads = 1, EvalMode = "hce" }
 note    = "unrated: the candidate build"
 
-# The same binary with the previous network.  `ce` loads net3.bin (king
-# buckets), this loads net2.bin, and nothing else differs -- same search, same
+# The same binary with the previous network.  `ce` loads net4.bin, this
+# loads net3.bin (1.4), and nothing else differs -- same search, same
 # options -- so a duel between them measures the network and only the network,
 # speed included.  That last part matters: at a fixed node count a slower net
-# is not charged for being slower, which is how a 1536-wide version of this
+# is not charged for being slower, which is how a 1536-wide version of net3
 # came to look like +33.8 Elo and play like -2.7.
+[[opponent]]
+name    = "ce-net3"
+command = "engine/ce.exe --net net3.bin"
+perft_command = "perft"
+bench_command = "bench"
+options = { Hash = 64, Threads = 1, EvalMode = "blend" }
+note    = "unrated: the network of 1.4, which net4 replaced"
+
+# The one before that: the single-bucket network net3 replaced.
 [[opponent]]
 name    = "ce-net2"
 command = "engine/ce.exe --net net2.bin"

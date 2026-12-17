@@ -3,7 +3,7 @@
 A standalone bitboard chess engine in C. No network access, no external engine:
 the only outside data it uses are the opening book (handled by lichess-bot
 itself, see `engine: polyglot:` in `config.yml`) and the trained network in
-`net3.bin`, built by [`../nnue`](../nnue/README.md).
+`net4.bin`, built by [`../nnue`](../nnue/README.md).
 
 ## Layout
 
@@ -20,10 +20,45 @@ itself, see `engine: polyglot:` in `config.yml`) and the trained network in
 | `search.c` | iterative deepening PVS search, time management, Lazy SMP, ponder re-timing |
 | `api.c` | the C API the Python side calls, including the background search and the labelled position set |
 | `uci.c`, `main.c` | standalone UCI front-end with `bench` / `perft` / `eval` / `tune` commands |
+| `datagen.c` | `ce.exe datagen`: self-play games at a fixed node count, written as training records for `../nnue` (executable only, not in the library) |
 
 ## What changed last, and what it is worth
 
-December 2026. Each change was measured against the build before it with
+uiagBot 1.5, December 2026: a new network and nothing else. The search, the
+hand-crafted evaluation, every constant in `tune.h` and `BlendNnueWeight` and
+`NnueScale` are as they were in 1.4; the engine only learned to read the
+CEN4 format, which carries its king-bucket map in the file.
+
+| change | measured |
+| --- | --- |
+| `net4.bin`: retrained on the December 2026 lichess dump and 55 M positions from the engine's own games, 8 king buckets with a factoriser, half the learning rate, eight epochs | **+62.2 +/- 15.4** against net3 at 25k nodes a move, 1000 games |
+
+Against 1.4, `blend` on both sides, one thread each unless the row says
+otherwise:
+
+| conditions | games | Elo for 1.5 |
+| --- | --- | --- |
+| 10+0.1 | 1000 | **+47.2 +/- 12.4** |
+| 30+0.3 | 400 | **+35.7 +/- 19.4** |
+| four threads a side, 200k nodes a move | 600 | **+57.3 +/- 17.2** |
+
+The three cannot be told apart from one another; together they put 1.5 a
+little under 50 Elo above 1.4. Neither side lost a game on time at either
+clock.
+
+How the network got there, step by step, and everything that was tried
+and did not help, are in [`../nnue/README.md`](../nnue/README.md). The short
+version: the newer dump was worth about +32 at fixed nodes, the first tenth of
+every batch from the engine's own games about +42, halving the learning rate
++28, and eight epochs instead of five +7. Those add up to about twice the +62
+net4 measures against net3 directly: each step was kept because it won its
+own match. Beyond a fifth of every batch, more self-play data -- more games,
+a larger share, deeper searches behind the labels -- was worth nothing
+measurable.
+
+### The round before (December 2026, uiagBot 1.4)
+
+Each change was measured against the build before it with
 everything else held fixed: 25k nodes a move, one thread, 64 MB, `blend`, game
 pairs from `openings_big.epd` scored pentanomially (`tools/pairs.py`, see
 below).
@@ -63,7 +98,7 @@ about *threats*, information the search had not been using at all, while the
 ideas that refine what it already did -- another history, another depth
 adjustment, another pruning rule -- found nothing left to refine.
 
-### The round before (October 2026)
+### Two rounds back (October 2026)
 
 | change | measured |
 | --- | --- |
@@ -356,12 +391,16 @@ the usual install locations; otherwise put `gcc` or `clang` on `PATH`.
 
 ## The network
 
-`engine/net3.bin`, built by [`../nnue`](../nnue/README.md):
+`engine/net4.bin`, built by [`../nnue`](../nnue/README.md):
 
 ```
-(4 x 768 -> 1024) x 2  ->  1    SCReLU, 8 output buckets by piece count,
-                                4 king buckets, files folded onto a-d
+(8 x 768 -> 1024) x 2  ->  1    SCReLU, 8 output buckets by piece count,
+                                8 king buckets, files folded onto a-d
 ```
+
+net4 has the shape of net3 below with twice the king buckets, trained
+differently; see "Retrained, with the engine's own games" at the end of this
+section. Most of what follows was measured with net3 and says so.
 
 A perspective network: the board is encoded twice, once from each player's
 point of view, with piece colours relabelled own/enemy and the squares flipped
@@ -371,11 +410,12 @@ by difference rather than recomputed, which costs 26% of the engine's speed
 several times that. `nnue/verify.py` checks every incremental update against a
 refresh.
 
-`engine/net2.bin` is the single-bucket network this replaced, and the engine
-still reads it -- `--net net2.bin`, or the `ce-net2` opponent in
-`suite.toml`. The two formats share one accumulator implementation, with the
-bucket count, the fold and L1 all read from the file header, because the
-older format is exactly the newer one with a single bucket and no fold.
+`engine/net3.bin` (1.4) and `engine/net2.bin`, the single-bucket network
+before it, still load -- `--net net3.bin`, or the `ce-net3` and `ce-net2`
+opponents in `suite.toml`. All three formats share one accumulator
+implementation, with the bucket count, the fold and L1 read from the file
+header and, in CEN4, the king-bucket map as well, because each older format
+is exactly the newer one with fewer buckets.
 
 ### The refresh cache
 
@@ -625,6 +665,38 @@ every margin in the search as well.
 ```
 python testsuite/tools/eval_compare.py        # both evaluations, same positions
 ```
+
+### Retrained, with the engine's own games (net4, uiagBot 1.5)
+
+net4 has net3's shape with eight king buckets instead of four, and was trained
+on three things net3 never saw: the December 2026 lichess dump (247.9 M
+positions once the held-out ones are removed), 55 M positions from the
+engine's own games at 5000 nodes a move, labelled with its own search score
+(`ce.exe datagen`, see `datagen.c`), and half the learning rate. The whole
+account, including everything that did not help, is in
+[`../nnue/README.md`](../nnue/README.md); what matters for the engine is
+this:
+
+| | |
+| --- | --- |
+| against net3 at 25k nodes, same binary | **+62.2 +/- 15.4** (1000 games) |
+| against 1.4 at 10+0.1 (nothing else differs) | **+47.2 +/- 12.4** (1000 games) |
+| speed | the same cycles per node as net3 within 2% (measured on the first 8-bucket net); at `bench 13`, `blend` runs at net3's speed and `nnue` about 5% slower |
+| `NnueScale` | stays at 154: `eval_compare.py` fits net4 at 0.512 centipawns per engine unit, the same as net3, against 0.523 for the hand-crafted evaluation |
+| `BlendNnueWeight` | stays at 96: at 25k nodes 112 is -10.4 +/- 11.6 with net4 (SPRT H0); with the first new network 112 was -31.1 +/- 20.1 and 80 -6.9 +/- 10.6 |
+| `nnue` against `blend` | **-17.4 +/- 16.1** at 10+0.1 (600 games), against -36.0 +/- 16.7 with net3 |
+| L1 1536 | +10.9 +/- 10.6 at fixed nodes for 13-15% of the speed: rejected again |
+
+The `nnue` row is the interesting one. With net3, mixing in the hand-crafted
+evaluation was worth 36 Elo on a clock; with net4 it is worth about half that,
+at the same cost in speed (an earlier candidate measured -1.7 +/- 15.8, which
+cannot be told apart from -17.4 either). `blend` stays the default, but the
+reason it won -- two evaluations wrong about different positions -- is weaker
+than it was: the network has learned many of the positions the hand-crafted
+evaluation used to rescue it in. `nnue` also lost five of those 600 games on
+time and `blend` none, as it did in smaller numbers with net3. Nothing in the
+time manager depends on `EvalMode`, so that is unexplained, and one more
+reason not to switch.
 
 ## Pondering
 

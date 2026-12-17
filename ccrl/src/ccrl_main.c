@@ -8,7 +8,7 @@
  *   - The network is linked into the executable (net_embed.S) and loaded from
  *     memory, so the engine is one self-contained file and does not care what
  *     working directory the tournament GUI gives it.  engine/main.c reads
- *     net3.bin from the current directory, which is fine for cutechess runs
+ *     net4.bin from the current directory, which is fine for cutechess runs
  *     out of the repository and not fine for a release.
  *
  *   - Defaults are 256 MB hash and 1 thread.  CCRL's submission notes ask for

@@ -182,3 +182,155 @@ class Batches:
                 torch.from_numpy(bucket).to(device, non_blocking=True).long(),
                 torch.from_numpy(score).to(device, non_blocking=True),
             )
+
+
+# ------------------------------------------------------------------ on the GPU
+#
+# The numpy decoder above costs about 65 ms a batch on one core, which is more
+# than the GPU spends on the forward and backward passes together (about 38),
+# so a training run was waiting on it.  The same steps in torch run on the
+# device in a few milliseconds and leave the CPU to whatever else the machine
+# is doing.  `test_data.py` checks the two against each other.
+
+def load_raw(pattern: str, exclude: str = "", quiet: bool = False) -> np.ndarray:
+    """Records as an (N, 32) uint8 array, whole files concatenated.  A file
+    cut short mid-record (a generator stopped while writing) loses only the
+    partial record."""
+    paths = sorted(glob.glob(pattern))
+    if exclude:
+        paths = [p for p in paths if os.path.basename(p) != exclude]
+    if not paths:
+        raise SystemExit(f"no shards matched {pattern}")
+    parts = []
+    for p in paths:
+        n = os.path.getsize(p) // REC.itemsize
+        a = np.fromfile(p, dtype=np.uint8, count=n * REC.itemsize).reshape(n, 32)
+        if not quiet:
+            print(f"  {os.path.basename(p)}: {n:,} records", flush=True)
+        parts.append(a)
+    out = np.concatenate(parts) if len(parts) > 1 else parts[0]
+    if not quiet:
+        print(f"  total {len(out):,} records ({out.nbytes / 1e9:.2f} GB)", flush=True)
+    return out
+
+
+_SQ = None
+
+
+def decode_gpu(raw: torch.Tensor, kb_table: torch.Tensor, n_kb: int,
+               pad: int | None = None):
+    """(B, 32) uint8 records on the device -> (idx_us, idx_them, bucket,
+    score_stm, result_stm, has_result).
+
+    score_stm is the record's score from the side to move's point of view,
+    uncapped; result_stm is the game result from the same side (1 win, 0.5
+    draw, 0 loss) and has_result says whether the record carries one.
+
+    `pad` is the index an empty slot points at, which has to be the network's
+    own padding row: with the factoriser that row is not n_kb * 768 (the first
+    shared plane lives there) but comes after the shared planes.
+    """
+    global _SQ
+    dev = raw.device
+    if _SQ is None or _SQ.device != dev:
+        _SQ = torch.arange(64, device=dev)
+    sq64 = _SQ
+    r = raw.long()
+    n = r.shape[0]
+
+    bits = (r[:, sq64 >> 3] >> (sq64 & 7)) & 1                      # (n, 64)
+    rank = torch.cumsum(bits, dim=1) - 1
+    pb = r[:, 8:24]
+    nib = torch.stack((pb & 15, pb >> 4), dim=2).reshape(n, MAX_PIECES)
+    codes = torch.gather(nib, 1, rank.clamp(0, MAX_PIECES - 1))
+    codes = torch.where(bits.bool(), codes, EMPTY)
+
+    order = torch.sort(1 - bits, dim=1, stable=True).indices[:, :MAX_PIECES]
+    sq = order
+    code = torch.gather(codes, 1, order)
+    occupied = code != EMPTY
+    colour = (code >= 6).long()
+    ptype = code % 6
+
+    stm = r[:, 26:27]
+    wk = r[:, 28:29]
+    bk = r[:, 29:30]
+    us_k = torch.where(stm == 1, bk, wk)
+    them_k = torch.where(stm == 1, wk, bk)
+
+    def view(persp_k, persp_is_black, own):
+        k_rel = torch.where(persp_is_black, persp_k ^ 56, persp_k)
+        sq_rel = torch.where(persp_is_black, sq ^ 56, sq)
+        mirror = (k_rel % 8) >= 4
+        sq_rel = torch.where(mirror, sq_rel ^ 7, sq_rel)
+        kbucket = kb_table[torch.where(mirror, k_rel ^ 7, k_rel)]
+        return kbucket * NUM_PLANES_ + (1 - own) * 384 + ptype * 64 + sq_rel
+
+    own_us = (colour == stm).long()
+    own_them = 1 - own_us
+    idx_us = view(us_k, stm == 1, own_us)
+    idx_them = view(them_k, stm == 0, own_them)
+    if pad is None:
+        pad = n_kb * NUM_PLANES_
+    idx_us = torch.where(occupied, idx_us, pad)
+    idx_them = torch.where(occupied, idx_them, pad)
+
+    piece_count = occupied.sum(dim=1)
+    bucket = torch.clamp((piece_count - 2) * 8 // 31, 0, 7)
+
+    score = r[:, 24] | (r[:, 25] << 8)
+    score = torch.where(score >= 32768, score - 65536, score).float()
+    s = stm[:, 0]
+    score = torch.where(s == 1, -score, score)
+
+    res = r[:, 30] | (r[:, 31] << 8)                 # 0 none, 1 B, 2 D, 3 W
+    has_result = res > 0
+    res_white = (res - 1).clamp(min=0).float() / 2
+    result = torch.where(s == 1, 1 - res_white, res_white)
+    return idx_us, idx_them, bucket, score, result, has_result
+
+
+NUM_PLANES_ = arch.NUM_PLANES
+
+
+class Source:
+    """One set of records, walked in a fresh random order each pass."""
+
+    def __init__(self, name: str, raw: np.ndarray, seed: int) -> None:
+        self.name = name
+        self.raw = raw
+        self.rng = np.random.default_rng(seed)
+        self.perm = self.rng.permutation(len(raw))
+        self.pos = 0
+        self.passes = 0
+
+    def take(self, k: int) -> np.ndarray:
+        out = []
+        while k > 0:
+            if self.pos >= len(self.perm):
+                self.perm = self.rng.permutation(len(self.raw))
+                self.pos = 0
+                self.passes += 1
+            j = self.perm[self.pos:self.pos + k]
+            self.pos += len(j)
+            k -= len(j)
+            out.append(self.raw[np.sort(j)])
+        return out[0] if len(out) == 1 else np.concatenate(out)
+
+
+class Mixer:
+    """Batches drawn from several sources in fixed proportions."""
+
+    def __init__(self, sources: list[Source], weights: list[float], batch: int):
+        w = np.asarray(weights, dtype=np.float64)
+        w = w / w.sum()
+        counts = np.floor(w * batch).astype(int)
+        counts[0] += batch - counts.sum()
+        self.sources = sources
+        self.counts = counts
+        self.batch = batch
+
+    def next_raw(self, device: torch.device) -> torch.Tensor:
+        parts = [s.take(int(c)) for s, c in zip(self.sources, self.counts) if c]
+        raw = np.concatenate(parts) if len(parts) > 1 else parts[0]
+        return torch.from_numpy(raw).to(device, non_blocking=True)

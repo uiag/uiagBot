@@ -31,12 +31,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE_DIR = os.path.join(HERE, "engine")
 LIB_NAME = "ce.dll" if sys.platform == "win32" else "libce.so"
 LIB_PATH = os.path.join(ENGINE_DIR, LIB_NAME)
-# The perspective network built by nnue/.  net3.bin is the king-bucket one;
-# net2.bin is its predecessor and still loads, since the engine reads both
-# formats.  The old single-perspective 769-256-1 net.bin does not.
-NET_PATH = os.path.join(ENGINE_DIR, "net3.bin")
-if not os.path.isfile(NET_PATH):
-    NET_PATH = os.path.join(ENGINE_DIR, "net2.bin")
+# The perspective network built by nnue/.  net4.bin is the current one;
+# net3.bin and net2.bin are its predecessors and still load, since the engine
+# reads every CEN format.  The old single-perspective 769-256-1 net.bin does not.
+NET_PATH = os.path.join(ENGINE_DIR, "net4.bin")
+for _older in ("net3.bin", "net2.bin"):
+    if os.path.isfile(NET_PATH):
+        break
+    NET_PATH = os.path.join(ENGINE_DIR, _older)
 
 C_SOURCES = ["bitboard.c", "position.c", "movegen.c", "eval.c", "nnue.c",
              "tt.c", "tune.c", "search.c", "api.c", "uci.c", "ce.h", "tune.h"]

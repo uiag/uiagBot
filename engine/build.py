@@ -21,6 +21,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCES = ["bitboard.c", "position.c", "movegen.c", "eval.c", "nnue.c",
            "tt.c", "tune.c", "search.c", "api.c", "uci.c"]
 MAIN = "main.c"
+# only in the executable: the self-play data generator (`ce.exe datagen`)
+EXE_ONLY = ["datagen.c"]
 
 GCC_CANDIDATES = [
     r"C:\Program Files\MSYS2\ucrt64\bin\gcc.exe",
@@ -101,7 +103,8 @@ def main() -> int:
 
     ok = True
     for target, extra, out in ((dll, ["-shared"], "shared library"),
-                               (exe, [os.path.join(HERE, MAIN)], "executable")):
+                               (exe, [os.path.join(HERE, MAIN)]
+                                + [os.path.join(HERE, s) for s in EXE_ONLY], "executable")):
         cmd = [cc, *flags, *extra, *srcs, "-o", target, *libs]
         print(f"\nbuilding {out}: {os.path.basename(target)}")
         t0 = time.time()

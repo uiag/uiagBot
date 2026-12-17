@@ -12,7 +12,7 @@ Play two UCI engines against each other in game pairs and decide with an SPRT.
 
 An engine is `path [args]|Option=value,Option=value`, relative to the
 repository root; it runs in its own directory, so `engine/ce.exe` finds
-net3.bin.  Threads and Hash are forced on both sides (`--threads`, `--hash`).
+net4.bin.  Threads and Hash are forced on both sides (`--threads`, `--hash`).
 
 How it differs from tools/duel.py, which it does not replace:
 

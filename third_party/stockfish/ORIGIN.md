@@ -23,8 +23,9 @@ ways, both of them as a separate program run over a pipe:
 ## What it is not
 
 No part of Stockfish is compiled into uiagBot's engine, and the two share no
-source files. `engine/net3.bin` was trained on the public Lichess evaluation
-dump, not distilled from Stockfish's network or its search. Removing this
+source files. `engine/net4.bin` was trained on the public Lichess evaluation
+dump and on positions from uiagBot's own games, scored by uiagBot's own
+search; it is not distilled from Stockfish's network or its search. Removing this
 directory breaks `testsuite/` and nothing else — not the engine, not the
 Lichess bot, not the CCRL release build.
 

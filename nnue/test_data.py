@@ -122,7 +122,41 @@ def main() -> int:
     kb = (idx_us[idx_us != PAD] // arch.NUM_PLANES).astype(np.int64)
     print(f"king-bucket spread: {np.bincount(kb, minlength=arch.KING_BUCKETS)}")
     print(f"bucket spread: {np.bincount(bucket, minlength=8)}")
+    bad += check_gpu(batch, idx_us, idx_them, bucket, score)
     return 1 if bad else 0
+
+
+def check_gpu(batch, idx_us, idx_them, bucket, score) -> int:
+    """The trainer decodes on the GPU; it has to agree with the decoder
+    checked above, and with the factoriser an empty slot has to land on the
+    network's own padding row.  An earlier version pointed empty slots at
+    king_buckets * 768, which with the factoriser is the first *shared*
+    plane: the net trained happily on a piece count the engine never sees."""
+    import torch
+    from data import decode_gpu
+    from arch import NnueNet
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    raw = torch.from_numpy(batch.view(np.uint8).reshape(-1, 32).copy()).to(dev)
+    kbt = torch.tensor(arch.KING_BUCKET_TABLE, device=dev)
+    gu, gt, gb, gs, _, _ = decode_gpu(raw, kbt, arch.KING_BUCKETS)
+    same = (np.array_equal(gu.cpu().numpy(), idx_us)
+            and np.array_equal(gt.cpu().numpy(), idx_them)
+            and np.array_equal(gb.cpu().numpy(), bucket)
+            and np.allclose(gs.cpu().numpy(), score))
+    print(f"GPU decoder agrees with the numpy one: {same}")
+    bad = 0 if same else 1
+    for layout in arch.KB_LAYOUTS:
+        n_kb = arch.king_bucket_count(layout)
+        net = NnueNet(64, 8, n_kb, factorise=True)
+        kbt = torch.tensor(arch.king_bucket_table(layout), device=dev)
+        fu, _, _, _, _, _ = decode_gpu(raw, kbt, n_kb, net.pad_index)
+        full = net.add_shared(fu.cpu())
+        empties = (fu.cpu() == net.pad_index).sum()
+        pads = (full == net.pad_index).sum()
+        ok = bool(pads == 2 * empties) and int(full.max()) <= net.pad_index
+        print(f"factorised {layout}: empty slots stay padding: {ok}")
+        bad += 0 if ok else 1
+    return bad
 
 
 if __name__ == "__main__":

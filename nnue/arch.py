@@ -87,6 +87,43 @@ _KB_ROW = [
     [3, 3, 3, 3],
 ]
 
+# Other maps, by name.  Rows are relative ranks 0, 1, 2 and 3-or-beyond; the
+# columns are the folded files a/h, b/g, c/f, d/e.  A CEN4 network file stores
+# the map it was trained with, so the engine never needs a copy of these.
+#
+# kb8 gives each back-rank file its own bucket and splits the second rank into
+# wing and centre.  The thin buckets are what the factoriser is for: a shared
+# copy of the 768 planes is trained alongside the buckets and folded into each
+# of them at export, so a bucket that sees few positions starts from what the
+# others learned instead of from nothing.
+KB_LAYOUTS = {
+    "kb4": _KB_ROW,
+    "kb8": [
+        [0, 1, 2, 3],
+        [4, 4, 5, 5],
+        [6, 6, 6, 6],
+        [7, 7, 7, 7],
+    ],
+    "kb12": [
+        [0, 1, 2, 3],
+        [4, 5, 6, 7],
+        [8, 8, 9, 9],
+        [10, 10, 11, 11],
+    ],
+}
+
+
+def king_bucket_table(layout: str = "kb4") -> list[int]:
+    """The 64-entry map over the perspective's own king square, in its own
+    relative orientation (0..63), as the engine indexes it."""
+    rows = KB_LAYOUTS[layout]
+    return [rows[min(sq // 8, 3)][(sq % 8) if (sq % 8) < 4 else 7 - (sq % 8)]
+            for sq in range(64)]
+
+
+def king_bucket_count(layout: str = "kb4") -> int:
+    return max(max(r) for r in KB_LAYOUTS[layout]) + 1
+
 
 def king_bucket(rel_rank: int, folded_file: int) -> int:
     return _KB_ROW[min(rel_rank, 3)][folded_file]
@@ -94,10 +131,7 @@ def king_bucket(rel_rank: int, folded_file: int) -> int:
 
 # The full 64-entry table the engine and the trainer both index, over the
 # perspective's own king square in its own relative orientation (0..63).
-KING_BUCKET_TABLE = [
-    king_bucket(sq // 8, (sq % 8) if (sq % 8) < 4 else 7 - (sq % 8))
-    for sq in range(64)
-]
+KING_BUCKET_TABLE = king_bucket_table("kb4")
 
 PAD_INDEX = KING_BUCKETS * NUM_PLANES     # the index empty squares point at
 NUM_INPUTS = PAD_INDEX + 1
@@ -129,12 +163,17 @@ def output_bucket(piece_count: torch.Tensor) -> torch.Tensor:
 
 class NnueNet(nn.Module):
     def __init__(self, l1: int = L1, buckets: int = OUTPUT_BUCKETS,
-                 king_buckets: int = KING_BUCKETS) -> None:
+                 king_buckets: int = KING_BUCKETS,
+                 factorise: bool = False) -> None:
         super().__init__()
         self.l1 = l1
         self.buckets = buckets
         self.king_buckets = king_buckets
-        self.pad_index = king_buckets * NUM_PLANES
+        self.factorise = factorise
+        # With the factoriser the shared planes sit after the bucketed ones,
+        # at king_buckets * 768 .. + 767, and the pad index comes last.
+        self.shared_base = king_buckets * NUM_PLANES
+        self.pad_index = self.shared_base + (NUM_PLANES if factorise else 0)
         num_inputs = self.pad_index + 1
 
         # The feature transformer.  An EmbeddingBag sums the active features
@@ -152,12 +191,34 @@ class NnueNet(nn.Module):
         # huge gradient and the first few hundred batches are spent recovering.
         nn.init.uniform_(self.ft.weight, -0.02, 0.02)
         with torch.no_grad():
+            if factorise:
+                # the buckets start at zero and learn only how they differ
+                self.ft.weight[:self.shared_base].zero_()
             self.ft.weight[self.pad_index].zero_()
         nn.init.uniform_(self.out_weight, -0.02, 0.02)
+
+    def add_shared(self, idx: torch.Tensor) -> torch.Tensor:
+        """Append the factoriser's indices: the same planes, bucket-free."""
+        if not self.factorise:
+            return idx
+        shared = torch.where(idx == self.pad_index, idx,
+                             self.shared_base + idx % NUM_PLANES)
+        return torch.cat((idx, shared), dim=1)
+
+    def merged_ft_weight(self) -> torch.Tensor:
+        """The feature layer as the engine sees it: each bucket with the
+        shared planes folded in, without the shared rows or the pad row."""
+        w = self.ft.weight.detach()
+        kb = w[:self.shared_base].view(self.king_buckets, NUM_PLANES, -1)
+        if self.factorise:
+            kb = kb + w[self.shared_base:self.shared_base + NUM_PLANES][None]
+        return kb.reshape(self.king_buckets * NUM_PLANES, -1)
 
     def forward(self, idx_us: torch.Tensor, idx_them: torch.Tensor,
                 bucket: torch.Tensor) -> torch.Tensor:
         """idx_* are (B, 32) feature indices, already own-side relative."""
+        idx_us = self.add_shared(idx_us)
+        idx_them = self.add_shared(idx_them)
         acc_us = self.ft(idx_us) + self.ft_bias
         acc_them = self.ft(idx_them) + self.ft_bias
         x = torch.cat((torch.clamp(acc_us, 0.0, 1.0) ** 2,
@@ -167,6 +228,9 @@ class NnueNet(nn.Module):
 
     @torch.no_grad()
     def clip_weights(self) -> None:
-        self.ft.weight.clamp_(-WEIGHT_CLIP, WEIGHT_CLIP)
+        # With the factoriser a merged weight is a bucket row plus the shared
+        # row, so each is held to half the bound and the sum to the whole.
+        c = WEIGHT_CLIP / 2 if self.factorise else WEIGHT_CLIP
+        self.ft.weight.clamp_(-c, c)
         self.ft.weight[self.pad_index].zero_()
         self.out_weight.clamp_(-WEIGHT_CLIP, WEIGHT_CLIP)

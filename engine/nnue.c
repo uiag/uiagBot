@@ -53,6 +53,9 @@
  *   CEN3:  king buckets.  The board is folded onto files a-d by the
  *          perspective's own king file, and each king region indexes its own
  *          copy of the 768 planes.
+ *   CEN4:  CEN3 with the king-bucket map stored in the file, 64 bytes after
+ *          the header, so that a network trained with a different map cannot
+ *          be evaluated with this file's copy of it.
  *
  * They share one code path with the bucket count, the mirror flag and L1 read
  * from the header, because the older format is exactly the newer one with a
@@ -60,7 +63,7 @@
  * which is the part that is easy to get subtly wrong -- rather than two.
  */
 #define NN_MAX_L1       1536
-#define NN_MAX_KBUCKETS 4
+#define NN_MAX_KBUCKETS 16
 #define NN_BUCKETS 8
 #define NN_PLANES  768           /* own/enemy x 6 types x 64 squares */
 #define NN_MAX_FEATURES (NN_MAX_KBUCKETS * NN_PLANES)
@@ -77,8 +80,11 @@ static int NetMirror = 0;
  * network from the one that was trained; the split is by where kings actually
  * stand rather than by board symmetry (30% castled, 30% never castled, the
  * rest off the back rank).  See arch.py for the measurement.
+ *
+ * This is the map a CEN3 file was trained with.  A CEN4 file carries its own
+ * and the loader copies it over this one.
  */
-static const uint8_t KingBucket[64] = {
+static const uint8_t KingBucketCen3[64] = {
     2, 0, 2, 1, 1, 2, 0, 2,
     2, 2, 2, 2, 2, 2, 2, 2,
     3, 3, 3, 3, 3, 3, 3, 3,
@@ -88,6 +94,7 @@ static const uint8_t KingBucket[64] = {
     3, 3, 3, 3, 3, 3, 3, 3,
     3, 3, 3, 3, 3, 3, 3, 3,
 };
+static uint8_t KingBucket[64];
 
 #if defined(_MSC_VER)
 #define ALIGN64 __declspec(align(64))
@@ -135,7 +142,8 @@ int nnue_load_file(const char *path) {
     float scale;
     if (fread(magic, 1, 4, f) != 4) { fclose(f); return 0; }
 
-    int v3 = !memcmp(magic, "CEN3", 4);
+    int v4 = !memcmp(magic, "CEN4", 4);
+    int v3 = v4 || !memcmp(magic, "CEN3", 4);
     if (!v3 && memcmp(magic, "CEN2", 4)) { fclose(f); return 0; }
 
     if (fread(&version, 4, 1, f) != 1 || fread(&planes, 4, 1, f) != 1
@@ -144,10 +152,20 @@ int nnue_load_file(const char *path) {
         || fread(&qa, 4, 1, f) != 1 || fread(&qb, 4, 1, f) != 1
         || fread(&scale, 4, 1, f) != 1) { fclose(f); return 0; }
 
-    if (version != (v3 ? 3u : 2u) || planes != NN_PLANES
+    if (version != (v4 ? 4u : v3 ? 3u : 2u) || planes != NN_PLANES
         || buckets != NN_BUCKETS
         || l1 == 0 || l1 > NN_MAX_L1 || (l1 % 16) != 0
         || kbuckets == 0 || kbuckets > NN_MAX_KBUCKETS) { fclose(f); return 0; }
+
+    uint8_t table[64];
+    if (v4) {
+        if (fread(table, 1, 64, f) != 64) { fclose(f); return 0; }
+        for (int i = 0; i < 64; i++)
+            if (table[i] >= kbuckets) { fclose(f); return 0; }
+    } else {
+        memcpy(table, KingBucketCen3, 64);
+    }
+    memcpy(KingBucket, table, 64);
 
     QA = qa; QB = qb; NetScale = scale;
     NetL1 = (int)l1;

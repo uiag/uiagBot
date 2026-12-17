@@ -10,7 +10,7 @@ Build the CCRL submission package.
 Nothing under engine/ is read-write: the sources are *copied* into
 ccrl/build/src, a small set of release patches is applied to the copies, and
 the binaries are compiled from those.  The engine that plays on lichess is
-untouched, keeps its own defaults (6 threads, 1 GB hash, net3.bin read from
+untouched, keeps its own defaults (6 threads, 1 GB hash, net4.bin read from
 disk) and is not rebuilt by this script.
 
 Every patch below is anchored on an exact string from the engine sources and
@@ -41,7 +41,7 @@ import zipfile
 # What the engine calls itself over UCI.  CCRL lists an engine under the
 # `id name` it reports, so this is the name that ends up on the rating list.
 ENGINE_NAME = "uiagBot"
-ENGINE_VERSION = "1.4"
+ENGINE_VERSION = "1.5"
 
 # `id author`.  SET YOUR FULL NAME HERE before submitting -- CCRL's submission
 # notes ask for "your name and nationality", and the name on the list is taken
@@ -65,7 +65,7 @@ DIST_DIR = os.path.join(HERE, "dist")
 ENGINE_SOURCES = ["bitboard.c", "position.c", "movegen.c", "eval.c", "nnue.c",
                   "tt.c", "tune.c", "search.c", "api.c", "uci.c"]
 ENGINE_HEADERS = ["ce.h", "tune.h"]
-NET = "net3.bin"
+NET = "net4.bin"
 
 GCC_CANDIDATES = [
     r"C:\Program Files\MSYS2\ucrt64\bin\gcc.exe",
@@ -203,7 +203,8 @@ int nnue_load_mem(const void *data, size_t len) {
     float scale;
     if (!net_read(&r, magic, 4)) return 0;
 
-    int v3 = !memcmp(magic, "CEN3", 4);
+    int v4 = !memcmp(magic, "CEN4", 4);
+    int v3 = v4 || !memcmp(magic, "CEN3", 4);
     if (!v3 && memcmp(magic, "CEN2", 4)) return 0;
 
     if (!net_read(&r, &version, 4) || !net_read(&r, &planes, 4)
@@ -212,10 +213,20 @@ int nnue_load_mem(const void *data, size_t len) {
         || !net_read(&r, &qa, 4) || !net_read(&r, &qb, 4)
         || !net_read(&r, &scale, 4)) return 0;
 
-    if (version != (v3 ? 3u : 2u) || planes != NN_PLANES
+    if (version != (v4 ? 4u : v3 ? 3u : 2u) || planes != NN_PLANES
         || buckets != NN_BUCKETS
         || l1 == 0 || l1 > NN_MAX_L1 || (l1 % 16) != 0
         || kbuckets == 0 || kbuckets > NN_MAX_KBUCKETS) return 0;
+
+    uint8_t table[64];
+    if (v4) {
+        if (!net_read(&r, table, 64)) return 0;
+        for (int i = 0; i < 64; i++)
+            if (table[i] >= kbuckets) return 0;
+    } else {
+        memcpy(table, KingBucketCen3, 64);
+    }
+    memcpy(KingBucket, table, 64);
 
     QA = qa; QB = qb; NetScale = scale;
     NetL1 = (int)l1;
@@ -713,10 +724,10 @@ Also useful
   {PKG}-avx2.exe perft 6      move generation count
   {PKG}-avx2.exe --help       command line options
 
-`bench 12` on one core of an i7-9700K runs at roughly 600 knps for the AVX2
-build and 260 knps for the popcnt one; a figure far below that means the
+`bench 12` on one core of an i7-9700K runs at roughly 840 knps for the AVX2
+build and 320 knps for the popcnt one; a figure far below that means the
 wrong binary is running for the hardware.  `bench 10` reports exactly
-179,938 nodes from either build -- the search is deterministic at a fixed
+175,220 nodes from either build -- the search is deterministic at a fixed
 depth on one thread, so that number is a check that the binary is intact.
 
 Inside a UCI session, `bench N`, `perft N` and `eval` work as commands too.

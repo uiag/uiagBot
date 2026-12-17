@@ -22,13 +22,18 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from arch import (KING_BUCKETS, L1, NUM_PLANES, OUTPUT_BUCKETS,  # noqa: E402
+import arch                                                         # noqa: E402
+from arch import (L1, NUM_PLANES, OUTPUT_BUCKETS,                   # noqa: E402
                   QA, QB, SCALE, WEIGHT_CLIP)
 
 
 def main() -> int:
     dst = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         os.path.dirname(HERE), "engine", "net_random.bin")
+    # an optional king-bucket map by name (arch.KB_LAYOUTS); anything but the
+    # default is written as CEN4, which carries the map in the file
+    layout = sys.argv[2] if len(sys.argv) > 2 else "kb4"
+    KING_BUCKETS = arch.king_bucket_count(layout)
     rng = np.random.default_rng(12345)
 
     # Random weights have to match the *current* architecture, king buckets
@@ -55,9 +60,15 @@ def main() -> int:
     print(f"worst-case |accumulator| {worst} of 32767")
 
     with open(dst, "wb") as f:
-        f.write(b"CEN3")
-        f.write(struct.pack("<IIIIIiif", 3, NUM_PLANES, KING_BUCKETS, L1,
-                            OUTPUT_BUCKETS, QA, QB, SCALE))
+        if layout != "kb4":
+            f.write(b"CEN4")
+            f.write(struct.pack("<IIIIIiif", 4, NUM_PLANES, KING_BUCKETS, L1,
+                                OUTPUT_BUCKETS, QA, QB, SCALE))
+            f.write(bytes(arch.king_bucket_table(layout)))
+        else:
+            f.write(b"CEN3")
+            f.write(struct.pack("<IIIIIiif", 3, NUM_PLANES, KING_BUCKETS, L1,
+                                OUTPUT_BUCKETS, QA, QB, SCALE))
         f.write(ft_w.tobytes(order="C"))
         f.write(ft_b.tobytes())
         f.write(out_w.tobytes(order="C"))

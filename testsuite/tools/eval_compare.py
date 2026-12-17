@@ -38,8 +38,12 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=23)
     ap.add_argument("--modes", default="hce,nnue,blend")
     ap.add_argument("--options", default="")
+    ap.add_argument("--net", default="",
+                    help="a network file other than engine/net4.bin")
     args = ap.parse_args()
 
+    if args.net:
+        engine_core.NET_PATH = os.path.abspath(args.net)
     eng = engine_core.Engine(hash_mb=8, threads=1, eval_mode="hce")
     lib, ffi = eng._lib, eng._ffi
     if not eng.nnue_available:
